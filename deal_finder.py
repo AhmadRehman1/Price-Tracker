@@ -288,22 +288,34 @@ def process_category(category, state, all_gems):
 # and modern without any external request.
 FONT_STACK = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
 
-# Light-mode palette. Kept as module constants (not CSS variables — email
-# clients strip <style> blocks and don't support var(), so every color has
-# to be a literal inlined on the element).
-PAGE_BG = "#eef0f6"
-CARD_BG = "#ffffff"
-HEADER_BG = "#131a3a"
-HEADER_ACCENT = "#f5b642"
-ACCENT = "#4f46e5"
-TEXT_PRIMARY = "#0f172a"
-TEXT_SECONDARY = "#64748b"
-TEXT_MUTED = "#94a3b8"
-BORDER = "#e2e8f0"
-DISCOUNT_BG = "#dcfce7"
-DISCOUNT_TEXT = "#166534"
-HERO_BG = "#fffbeb"
-HERO_BORDER = "#f5b642"
+# Dark theme — a deliberate single-theme design, not a light theme with a
+# dark variant. Kept as module constants (not CSS variables — email clients
+# strip <style> blocks and don't support var(), so every color has to be a
+# literal inlined on the element). Every element sets both a background and
+# a text color explicitly, and the head declares color-scheme/supported-
+# color-schemes as "dark" only — both matter for email specifically:
+# clients that auto-invert content for a device's dark mode need to be told
+# "this is already dark, don't touch it," otherwise a deliberately-dark
+# design can get double-processed into something illegible.
+#
+# Black base, orange for action/urgency (price, buttons — "hot deal"
+# energy), emerald/teal for the "gem" half of the branding (discount
+# badges, header accent, the featured-deal card) — a jewel tone on black
+# reads like something worth digging for, which is the actual pitch here.
+PAGE_BG = "#0a0a0c"
+CARD_BG = "#151517"
+HEADER_BG = "#000000"
+HEADER_ACCENT = "#14b8a6"
+ACCENT = "#ff7a1a"
+TEXT_PRIMARY = "#f2f2f0"
+TEXT_SECONDARY = "#9a9a96"
+TEXT_MUTED = "#68685f"
+BORDER = "#28282a"
+DISCOUNT_BG = "#0d2e29"
+DISCOUNT_TEXT = "#2dd4bf"
+HERO_BG = "#0f2624"
+HERO_BORDER = "#14b8a6"
+HERO_TEXT = "#5eead4"
 
 
 def _render_text_digest(by_category, total, timestamp):
@@ -350,7 +362,7 @@ def _price_block_html(gem):
 def _cta_button_html(url, label="View deal"):
     return f"""
       <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:16px;"><tr>
-        <td style="border-radius:999px;background-color:{ACCENT};box-shadow:0 2px 6px rgba(79,70,229,0.28);">
+        <td style="border-radius:999px;background-color:{ACCENT};box-shadow:0 2px 8px rgba(255,122,26,0.35);">
           <a href="{html.escape(url)}" style="display:inline-block;padding:11px 22px;font-size:13px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:999px;font-family:{FONT_STACK};letter-spacing:0.01em;">{label} &rarr;</a>
         </td>
       </tr></table>
@@ -375,7 +387,7 @@ def _gem_card_html(gem):
 
     return f"""
     <tr><td style="padding:0 32px 16px 32px;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid {BORDER};border-radius:12px;box-shadow:0 1px 3px rgba(15,23,42,0.06);">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid {BORDER};border-radius:12px;box-shadow:0 1px 4px rgba(0,0,0,0.35);">
         <tr><td style="padding:20px 22px;">
           {_retailer_tag_html(gem)}
           <div style="font-size:15px;font-weight:600;color:{TEXT_PRIMARY};line-height:1.45;font-family:{FONT_STACK};">{title}</div>
@@ -400,15 +412,15 @@ def _hero_html(top_gem):
     cta_label = f"Grab this deal at {top_gem['retailer_name']}" if top_gem["retailer_name"] else "Grab this deal"
     return f"""
     <tr><td style="padding:28px 32px 4px 32px;">
-      <span style="display:inline-block;background-color:{HERO_BG};color:#92660a;font-size:11px;font-weight:800;padding:5px 12px;border-radius:999px;letter-spacing:0.04em;text-transform:uppercase;font-family:{FONT_STACK};">&#9733; Best deal this run</span>
+      <span style="display:inline-block;background-color:{HEADER_BG};color:{HERO_TEXT};font-size:11px;font-weight:800;padding:5px 12px;border-radius:999px;letter-spacing:0.04em;text-transform:uppercase;font-family:{FONT_STACK};border:1px solid {HERO_BORDER};">&#9733; Best deal this run</span>
     </td></tr>
     <tr><td style="padding:12px 32px 0 32px;">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:{HERO_BG};border:1px solid {HERO_BORDER};border-radius:14px;">
         <tr><td style="padding:22px 24px;">
-          <div style="font-size:11px;font-weight:700;color:#92660a;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;font-family:{FONT_STACK};">{eyebrow}</div>
+          <div style="font-size:11px;font-weight:700;color:{HERO_TEXT};text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;font-family:{FONT_STACK};">{eyebrow}</div>
           <div style="font-size:17px;font-weight:700;color:{TEXT_PRIMARY};line-height:1.4;font-family:{FONT_STACK};">{title}</div>
           <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>{_price_block_html(top_gem)}</tr></table>
-          <div style="font-size:12px;color:#7c5a0a;margin-top:9px;font-family:{FONT_STACK};">{reasons}</div>
+          <div style="font-size:12px;color:{TEXT_SECONDARY};margin-top:9px;font-family:{FONT_STACK};">{reasons}</div>
           {_cta_button_html(top_gem['link_url'], label=cta_label)}
         </td></tr>
       </table>
@@ -442,15 +454,17 @@ def _render_html_digest(by_category, total, timestamp, top_gem):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<meta name="supported-color-schemes" content="dark">
 <title>Hidden gem deals</title>
 </head>
 <body style="margin:0;padding:0;background-color:{PAGE_BG};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:{PAGE_BG};padding:24px 0;">
 <tr><td align="center">
-<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background-color:{CARD_BG};border-radius:16px;overflow:hidden;box-shadow:0 4px 16px rgba(15,23,42,0.08);">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background-color:{CARD_BG};border-radius:16px;overflow:hidden;box-shadow:0 4px 20px rgba(20,184,166,0.15);">
 <tr><td style="background-color:{HEADER_BG};padding:30px 32px 24px 32px;border-bottom:3px solid {HEADER_ACCENT};">
   <div style="color:#ffffff;font-size:21px;font-weight:800;font-family:{FONT_STACK};letter-spacing:-0.01em;">&#9670;&nbsp; Hidden Gem Deals</div>
-  <div style="color:#a7adc7;font-size:13px;margin-top:7px;font-family:{FONT_STACK};">
+  <div style="color:{TEXT_SECONDARY};font-size:13px;margin-top:7px;font-family:{FONT_STACK};">
     {total} deal{'s' if total != 1 else ''} found across {category_count} categor{'y' if category_count == 1 else 'ies'} &middot; {timestamp}
   </div>
 </td></tr>
@@ -459,7 +473,7 @@ def _render_html_digest(by_category, total, timestamp, top_gem):
 <tr><td style="padding:22px 32px 28px 32px;background-color:{PAGE_BG};border-top:1px solid {BORDER};">
   <div style="font-size:11px;color:{TEXT_MUTED};line-height:1.6;font-family:{FONT_STACK};">
     Prices are parsed from hotukdeals listings and may be inaccurate — always confirm on the retailer's page before buying.<br>
-    Sent automatically by deal_finder.py every 6 hours.
+    Sent automatically by deal_finder.py, twice daily at 6am and 6pm.
   </div>
 </td></tr>
 </table>
