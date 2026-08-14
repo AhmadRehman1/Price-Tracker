@@ -207,18 +207,29 @@ def build_gem_entry(category_name, title, url, current_price, original_price, re
     }
 
 
+# If a category's raw scan (before any keyword/price filtering) finds fewer
+# links than this despite a successful fetch, the page structure probably
+# changed underneath the scraper. All current categories normally return
+# 10+ links, so this floor has real margin without being trigger-happy on a
+# genuinely quiet day (quiet days mean zero *gems*, not zero *listings* —
+# hotukdeals' tag pages are always active).
+LISTING_COUNT_FLOOR = 3
+
+
 def process_category(category, state, all_gems):
     name = category["name"]
-    print(f"Scanning: {name} ({category['source_url']})")
+    source_url = category["source_url"]
+    print(f"Scanning: {name} ({source_url})")
     cat_state = state.setdefault(name, {"seen_urls": []})
     seen = set(cat_state["seen_urls"])
 
     try:
-        resp = requests.get(category["source_url"], headers=HEADERS, timeout=20)
+        resp = requests.get(source_url, headers=HEADERS, timeout=20)
         resp.raise_for_status()
     except requests.RequestException as e:
         print(f"  [!] Failed to fetch listing page: {e}")
-        return
+        return {"name": name, "source_url": source_url, "fetch_ok": False,
+                "listings_found": 0, "detail": str(e)}
 
     soup = BeautifulSoup(resp.text, "html.parser")
     deal_links = find_deal_links(soup, category["source_url"])
@@ -263,6 +274,9 @@ def process_category(category, state, all_gems):
     cat_state["last_checked"] = datetime.now(timezone.utc).isoformat()
     if new_gems == 0:
         print("  No new gems this run.")
+
+    return {"name": name, "source_url": source_url, "fetch_ok": True,
+            "listings_found": len(deal_links), "detail": None}
 
 
 # No externally-loaded webfont: an HTML email fetching a remote resource
@@ -487,6 +501,44 @@ def send_digest_email(all_gems):
     send_email(subject, text_body, html_body=html_body)
 
 
+def check_scanner_health(health):
+    """A quiet week (zero *gems*) and a broken scraper (zero *listings* found
+    at all) look identical from the digest alone — this is the difference.
+    Sent as a separate, distinctly-subjected email from the regular digest,
+    so it's never missed or confused with "nothing new today"."""
+    problems = [
+        h for h in health
+        if h is not None and (not h["fetch_ok"] or h["listings_found"] < LISTING_COUNT_FLOOR)
+    ]
+    if not problems:
+        return
+
+    lines = [
+        "deal_finder.py may not be working correctly — one or more categories "
+        "returned far fewer listings than normal, or failed to fetch at all.",
+        "",
+    ]
+    for h in problems:
+        if not h["fetch_ok"]:
+            lines.append(f"- {h['name']} ({h['source_url']}): fetch failed — {h['detail']}")
+        else:
+            lines.append(
+                f"- {h['name']} ({h['source_url']}): only {h['listings_found']} "
+                f"listing(s) found on the page (normally 10+)"
+            )
+    lines += [
+        "",
+        "Likely causes: hotukdeals changed its page layout so the scraper's "
+        "selectors no longer match, or the request got rate-limited/blocked "
+        "(e.g. by GitHub Actions' IP range).",
+        "",
+        "If you're not sure how to fix this yourself, paste this email along "
+        "with deal_finder.py to an AI coding assistant and ask it to investigate.",
+    ]
+    print(f"::warning::Scanner health check failed for: {', '.join(h['name'] for h in problems)}")
+    send_email("Deal finder health check failed", "\n".join(lines))
+
+
 def main():
     categories = load_json(CATEGORIES_FILE, [])
     state = load_json(STATE_FILE, {})
@@ -496,8 +548,7 @@ def main():
         return
 
     all_gems = []
-    for category in categories:
-        process_category(category, state, all_gems)
+    health = [process_category(category, state, all_gems) for category in categories]
 
     save_json(STATE_FILE, state)
 
@@ -505,6 +556,8 @@ def main():
         send_digest_email(all_gems)
     else:
         print("No new gems across any category this run — no email sent.")
+
+    check_scanner_health(health)
 
     print("Done.")
 
