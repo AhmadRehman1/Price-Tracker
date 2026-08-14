@@ -1,0 +1,312 @@
+<title>Council Verdict</title>
+<style>
+  :root{
+    --ink:#161c19; --ink-soft:#3c453f; --paper:#eef1ee; --surface:#ffffff;
+    --border:#d7dcd6; --accent:#93712a; --accent-ink:#5f4c1e;
+    --agree:#3a6ea5; --agree-bg:#e4edf5;
+    --clash:#a44a3f; --clash-bg:#f6e9e6;
+    --mono: ui-monospace, "SF Mono", Consolas, "Liberation Mono", monospace;
+    --serif: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --ink:#e7ebe8; --ink-soft:#a9b3ac; --paper:#12151a; --surface:#191e23;
+      --border:#2b3138; --accent:#c9a455; --accent-ink:#e7d4a3;
+      --agree:#7fb0dd; --agree-bg:#1d2b38;
+      --clash:#d98d7f; --clash-bg:#33221f;
+    }
+  }
+  :root[data-theme="dark"]{
+    --ink:#e7ebe8; --ink-soft:#a9b3ac; --paper:#12151a; --surface:#191e23;
+    --border:#2b3138; --accent:#c9a455; --accent-ink:#e7d4a3;
+    --agree:#7fb0dd; --agree-bg:#1d2b38;
+    --clash:#d98d7f; --clash-bg:#33221f;
+  }
+
+  *{box-sizing:border-box;}
+  body{
+    background:var(--paper); color:var(--ink); font-family:var(--sans);
+    margin:0; padding:3.5rem 1.5rem 5rem; line-height:1.6;
+  }
+  .page{ max-width:760px; margin:0 auto; }
+
+  .masthead{ margin-bottom:2.75rem; }
+  .kicker{
+    font-family:var(--mono); font-size:12px; letter-spacing:0.12em; text-transform:uppercase;
+    color:var(--accent-ink); margin:0 0 0.9rem;
+  }
+  h1{
+    font-family:var(--serif); font-weight:700; font-size:clamp(1.9rem,4vw,2.6rem);
+    line-height:1.15; margin:0 0 1rem; text-wrap:balance;
+  }
+  .question{
+    font-size:1.02rem; color:var(--ink-soft); max-width:64ch; margin:0;
+  }
+
+  .votegrid{
+    background:var(--surface); border:1px solid var(--border); border-radius:6px;
+    padding:1.5rem 1.75rem; margin:2.5rem 0; display:flex; flex-direction:column; gap:1.1rem;
+  }
+  .votegrid-title{
+    font-family:var(--mono); font-size:11px; letter-spacing:0.1em; text-transform:uppercase;
+    color:var(--ink-soft); margin:0;
+  }
+  .voterow{ display:flex; align-items:center; gap:0.9rem; }
+  .voterow .label{ width:150px; flex-shrink:0; font-size:0.9rem; color:var(--ink-soft); }
+  .dots{ display:flex; gap:8px; }
+  .dot{
+    width:15px; height:15px; border-radius:50%; border:1.5px solid var(--border);
+    display:flex; align-items:center; justify-content:center;
+  }
+  .dot.hit-accent{ background:var(--accent); border-color:var(--accent); }
+  .dot.hit-clash{ background:var(--clash); border-color:var(--clash); }
+  .tally{ margin-left:auto; font-family:var(--mono); font-size:0.85rem; font-variant-numeric:tabular-nums; color:var(--ink-soft); }
+  .votegrid-note{ font-size:0.82rem; color:var(--ink-soft); margin:0; }
+  .votegrid-note code{ font-family:var(--mono); font-size:0.8rem; background:var(--paper); padding:0.1rem 0.35rem; border-radius:3px; }
+
+  section.verdict{ margin:2.6rem 0; }
+  section.verdict h2{
+    font-family:var(--serif); font-size:1.4rem; font-weight:700; margin:0 0 0.9rem;
+    padding-bottom:0.55rem; border-bottom:2px solid var(--ink);
+  }
+  section.verdict p, section.verdict li{ font-size:0.98rem; }
+  section.verdict p{ margin:0 0 0.9rem; }
+  section.verdict strong{ color:var(--ink); }
+
+  .clash-block{
+    background:var(--clash-bg); border-left:3px solid var(--clash); border-radius:0 4px 4px 0;
+    padding:0.9rem 1.1rem; margin:0 0 0.9rem;
+  }
+  .clash-block p{ margin:0 0 0.5rem; }
+  .clash-block p:last-child{ margin-bottom:0; }
+
+  .agree-block{
+    background:var(--agree-bg); border-left:3px solid var(--agree); border-radius:0 4px 4px 0;
+    padding:0.9rem 1.1rem; margin:0 0 0.9rem;
+  }
+  .agree-block p{ margin:0; }
+
+  .recommend{
+    background:var(--surface); border:1px solid var(--border); border-radius:6px;
+    padding:1.4rem 1.6rem;
+  }
+  .recommend ol{ margin:0.6rem 0 0; padding-left:1.3rem; }
+  .recommend li{ margin-bottom:0.55rem; }
+  .recommend li:last-child{ margin-bottom:0; }
+
+  .first-thing{
+    background:var(--ink); color:var(--paper); border-radius:6px;
+    padding:1.5rem 1.7rem; margin-top:0.5rem;
+  }
+  .first-thing .votegrid-title{ color:var(--accent); opacity:0.9; margin-bottom:0.6rem; }
+  .first-thing p{ margin:0; font-size:0.98rem; line-height:1.65; }
+  .first-thing code{ font-family:var(--mono); background:rgba(255,255,255,0.12); padding:0.1rem 0.35rem; border-radius:3px; font-size:0.88em; }
+
+  details{
+    background:var(--surface); border:1px solid var(--border); border-radius:6px;
+    margin-bottom:0.7rem; padding:0;
+  }
+  details[open]{ padding-bottom:0.3rem; }
+  summary{
+    cursor:pointer; padding:0.85rem 1.15rem; font-family:var(--sans); font-weight:600;
+    font-size:0.92rem; list-style:none; display:flex; align-items:center; gap:0.6rem;
+  }
+  summary::-webkit-details-marker{ display:none; }
+  summary::before{
+    content:"›"; display:inline-block; transition:transform 0.15s ease; color:var(--accent);
+    font-size:1.1rem; width:0.8rem;
+  }
+  details[open] summary::before{ transform:rotate(90deg); }
+  .adv-body{ padding:0 1.15rem 1rem; font-size:0.92rem; color:var(--ink-soft); line-height:1.65; }
+  .adv-body p{ margin:0 0 0.7rem; }
+  .adv-body p:last-child{ margin-bottom:0; }
+  .adv-tag{
+    font-family:var(--mono); font-size:10.5px; letter-spacing:0.08em; text-transform:uppercase;
+    color:var(--ink-soft); font-weight:400; margin-left:auto; flex-shrink:0;
+  }
+
+  .digroup{ margin:2.6rem 0; }
+  .digroup > h2{
+    font-family:var(--serif); font-size:1.4rem; font-weight:700; margin:0 0 0.3rem;
+  }
+  .digroup > .sub{ font-size:0.86rem; color:var(--ink-soft); margin:0 0 1.1rem; }
+
+  footer{
+    margin-top:3.5rem; padding-top:1.5rem; border-top:1px solid var(--border);
+    font-size:0.8rem; color:var(--ink-soft); display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;
+  }
+  footer .mono{ font-family:var(--mono); }
+
+  @media (max-width:520px){
+    .voterow{ flex-wrap:wrap; }
+    .voterow .label{ width:100%; }
+    .tally{ margin-left:0; }
+    footer{ flex-direction:column; }
+  }
+</style>
+
+<div class="page">
+
+  <div class="masthead">
+    <p class="kicker">LLM Council &middot; Verdict №1 &middot; 14 Aug 2026</p>
+    <h1>Fix reliability before adding anything</h1>
+    <p class="question">Question put to council: what should be improved or added next to the personal hotukdeals-based deal-tracking tool &mdash; a fully unattended GitHub Actions script that emails a UK user twice daily when it finds &ldquo;hidden gem&rdquo; deals?</p>
+  </div>
+
+  <div class="votegrid">
+    <p class="votegrid-title">Peer-review tally &middot; 5 independent reviewers, each scored all 5 responses blind</p>
+
+    <div class="voterow">
+      <span class="label">Strongest response</span>
+      <div class="dots">
+        <span class="dot hit-accent" title="Reviewer 1 → Executor"></span>
+        <span class="dot hit-accent" title="Reviewer 2 → Executor"></span>
+        <span class="dot hit-accent" title="Reviewer 3 → Executor"></span>
+        <span class="dot hit-accent" title="Reviewer 4 → Executor"></span>
+        <span class="dot hit-accent" title="Reviewer 5 → Executor"></span>
+      </div>
+      <span class="tally">Executor &mdash; 5/5</span>
+    </div>
+
+    <div class="voterow">
+      <span class="label">Biggest blind spot</span>
+      <div class="dots">
+        <span class="dot hit-clash" title="Reviewer 1 → Expansionist"></span>
+        <span class="dot" title="Reviewer 2 → First Principles (mistaken pick, see note)"></span>
+        <span class="dot hit-clash" title="Reviewer 3 → Expansionist"></span>
+        <span class="dot hit-clash" title="Reviewer 4 → Expansionist"></span>
+        <span class="dot hit-clash" title="Reviewer 5 → Expansionist"></span>
+      </div>
+      <span class="tally">Expansionist &mdash; 4/5</span>
+    </div>
+
+    <p class="votegrid-note">Reviewer 2's dissenting pick (First Principles) was checked against the original brief and found mistaken &mdash; it cited two facts as &ldquo;invented&rdquo; that were explicitly given in the prompt. Discounted in the synthesis below; see <code>council-transcript-2026-08-14.md</code> for the full note.</p>
+  </div>
+
+  <section class="verdict">
+    <h2>Where the council agrees</h2>
+    <div class="agree-block">
+      <p><strong>Reliability is the crisis, not coverage.</strong> Three advisors converged on the same diagnosis from different angles: a fully unattended tool with zero instrumentation can die silently and keep reporting success forever &mdash; and it can also be silently <em>wrong</em>, since regex misfires on inconsistent community text produce false positives nothing currently catches. Two faces of one gap: the system has no way of knowing whether it's telling the truth.</p>
+    </div>
+    <div class="agree-block">
+      <p><strong>The dead code needs a decision.</strong> <code>check_prices.py</code> sitting unused with an empty <code>products.json</code> was flagged by three advisors independently &mdash; not because unused code is inherently bad, but because this project's change process is natural-language requests to an AI assistant, and an unused sibling script is exactly what causes a future assistant to guess wrong about which file matters. Wire it up with real products, or delete it.</p>
+    </div>
+    <p>The Executor's response was picked as strongest by <strong>all five</strong> reviewers, unprompted &mdash; the only response with both a concrete, testable threshold and a verification step nobody else thought to include (whether an exception in the script actually fails the GitHub Actions run, or gets silently swallowed).</p>
+  </section>
+
+  <section class="verdict">
+    <h2>Where the council clashes</h2>
+    <div class="clash-block">
+      <p><strong>Expand now, or stabilize first?</strong> The Expansionist argued the scraping/email pipeline is already built and category-agnostic, so every new category is nearly free coverage. Three other advisors want reliability work first. Given the project's own &ldquo;zero ongoing manual intervention&rdquo; constraint, sequencing matters: more categories today is more surface area for a failure the tool still can't detect.</p>
+    </div>
+    <div class="clash-block">
+      <p><strong>What should the accumulating price history become?</strong> Both the Expansionist and the First Principles Thinker spotted that <code>deal_state.json</code> is quietly turning into a price-history database &mdash; but want to spend it differently. One wants it to <em>redefine</em> what &ldquo;hidden gem&rdquo; means (flag against genuinely observed lowest prices, not a community-typed &ldquo;was&rdquo; price). The other wants it to <em>broaden</em> what gets scanned. They compete for the same next slice of effort.</p>
+    </div>
+  </section>
+
+  <section class="verdict">
+    <h2>Blind spots the council caught</h2>
+    <p>These only surfaced once five independent reviewers cross-examined the five original answers &mdash; none of the advisors raised them on the first pass:</p>
+    <ul>
+      <li><strong>GitHub's own IP ranges are a known, blockable target.</strong> Three reviewers independently flagged this: hotukdeals could rate-limit or block GitHub Actions' datacenter IPs outright &mdash; a failure mode entirely distinct from &ldquo;the page markup changed,&rdquo; and every heartbeat design on the table quietly assumes the request even succeeds.</li>
+      <li><strong>No regression fixture.</strong> Nobody proposed saving a sample of known-good HTML to test the price-extraction logic against before a change ships &mdash; the only way to catch scraper breakage proactively instead of after the fact.</li>
+      <li><strong>An alert needs a fix path, not just an alarm.</strong> The user isn't a developer. A bare &ldquo;something's wrong&rdquo; email is a dead end &mdash; it should carry the raw diagnostic (URL fetched, status, listing count) so the obvious next move, pasting it to an AI assistant, actually works.</li>
+      <li>The retailer-link redirect-follow step is its own silent-failure surface, separate from price-extraction &mdash; if hotukdeals changes how it embeds the outbound URL, deals could carry dead links while everything else looks fine.</li>
+      <li>No feedback loop exists for the user to mark a flagged &ldquo;gem&rdquo; as bad, so the flagging logic can never be shown to actually improve over time.</li>
+    </ul>
+  </section>
+
+  <section class="verdict">
+    <h2>The recommendation</h2>
+    <div class="recommend">
+      <p>Fix reliability before adding anything. In order:</p>
+      <ol>
+        <li>Silent-failure detection &mdash; extended to distinguish &ldquo;fetch failed, likely blocked&rdquo; from &ldquo;fetched fine but found nothing&rdquo; from &ldquo;markup looks different than expected&rdquo; &mdash; verified against whether GitHub Actions actually surfaces a script exception as a failed run.</li>
+        <li>Resolve the dead code: populate <code>products.json</code> with real products, or delete <code>check_prices.py</code> outright.</li>
+        <li>Only then, redefine &ldquo;hidden gem&rdquo; using <code>deal_state.json</code>'s own accumulating price history instead of trusting a community-typed &ldquo;was&rdquo; price &mdash; nearly free, since the data collection is already happening.</li>
+      </ol>
+      <p style="margin-top:0.9rem;">Hold the &ldquo;scan more tag pages&rdquo; idea until step 1 ships. It's a good idea aimed at the wrong moment.</p>
+    </div>
+  </section>
+
+  <section class="verdict">
+    <h2>The one thing to do first</h2>
+    <div class="first-thing">
+      <p class="votegrid-title">Action taken this session</p>
+      <p>Add failure-detection to <code>deal_finder.py</code> in one sitting: track listings-found per run, and if a run comes back suspiciously low or empty, send a separate &ldquo;this tool may be broken&rdquo; email &mdash; distinct from the regular digest &mdash; carrying the raw diagnostic so it can be pasted straight to an AI assistant. In the same sitting, verify directly whether an uncaught exception currently fails the GitHub Actions run or gets swallowed &mdash; if it's swallowed, that's the same bug wearing a different hat.</p>
+    </div>
+  </section>
+
+  <div class="digroup">
+    <h2>The five advisors, in full</h2>
+    <p class="sub">Each responded independently, with no visibility into the others' answers.</p>
+
+    <details>
+      <summary>The Executor <span class="adv-tag">picked strongest &middot; 5/5</span></summary>
+      <div class="adv-body">
+        <p>The single highest-priority fix here is silent failure detection, and it's a two-hour job, not a redesign. Right now if hotukdeals changes their page markup and the regex stops matching, the script doesn't crash &mdash; it just finds zero deals and sends nothing. The user has no way to distinguish &ldquo;no deals today&rdquo; from &ldquo;the scraper is broken.&rdquo; Add one check: if a tag page scan returns fewer than some floor (say 5 listings, when it normally returns 30+), fire a separate &ldquo;scraper may be broken&rdquo; email distinct from the digest. Do this first &mdash; every other improvement is worthless if the tool can silently die for three months and nobody notices.</p>
+        <p>Second, concrete and cheap: <code>check_prices.py</code> is dead weight. Either the user names 3&ndash;5 specific products this week and populates <code>products.json</code>, or the file gets deleted.</p>
+        <p>Third: adding more tag pages is a five-minute copy-paste of the existing pattern &mdash; do it now while in the file.</p>
+        <p>Fourth, verify right now: does a Python exception in <code>deal_finder.py</code> actually fail the GitHub Actions run, or is it caught and swallowed? If swallowed, that's a second silent-failure path stacked on the first.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>The Contrarian</summary>
+      <div class="adv-body">
+        <p>The fatal flaw isn't coverage &mdash; it's that this system can die silently and nobody will ever know. Something explicitly &ldquo;fully unattended&rdquo; means the failure mode isn't &ldquo;it breaks,&rdquo; it's &ldquo;it breaks and keeps reporting success.&rdquo; If hotukdeals tweaks its markup tomorrow, the digest sends an empty &ldquo;no gems today&rdquo; email and the user reads that as a quiet week, not a dead tool. Add a heartbeat: if the scrape returns a suspiciously small page or zero listings, send a distinct &ldquo;I think I'm broken&rdquo; email. That costs nothing and is the single highest-leverage addition here.</p>
+        <p>Second: there's dead code in production. An unused subsystem waits to bit-rot or confuse the next AI assistant asked to add a feature. Delete it or commit to using it.</p>
+        <p>Third: the <code>deal_state.json</code> auto-commit-back is an untested single point of failure &mdash; a token expiry silently breaks dedup, and nothing tells you.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>The Outsider</summary>
+      <div class="adv-body">
+        <p>The system fonts get you into Gmail's inbox. Nothing else here does. The whole thing runs on regexes parsing sentences random strangers typed into a comment box &mdash; inconsistent, typo-ridden, sometimes about an accessory or a bundle, not the product. A regex has no idea which number is the actual price. I'd bet the current &ldquo;hidden gem&rdquo; flags already include false positives the user just hasn't been burned by yet.</p>
+        <p>Nobody mentions accuracy validation. No confidence score, no sanity bound, no cross-check against the previous seen price to catch a misfire. That's the single highest-leverage fix, and its absence from the brief is itself a tell.</p>
+        <p>Second: why does the unused product-watcher file exist at all? Either finish wiring it up, or admit it's dead code.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>The Expansionist <span class="adv-tag">flagged blind spot &middot; 4/5</span></summary>
+      <div class="adv-body">
+        <p>The most undervalued asset isn't the laptop or iPad logic &mdash; it's the pipeline itself: scrape, resolve links, dedupe, digest, email, zero-touch. That pipeline is category-agnostic, pointed at exactly two tags. Every additional category is nearly free marginal coverage once the infrastructure exists. Push hard to scan more broadly &mdash; more tags, even the site's front-page &ldquo;hot&rdquo; feed, filtered by the same rules.</p>
+        <p>Bigger idea: the state file is quietly becoming a price-history database nobody's using as one. Six months of twice-daily scrapes gives ground truth &mdash; &ldquo;lowest this laptop's hit in 4 months&rdquo; &mdash; a stronger signal than percent-off-RRP, sitting there unused. Turning that history into the primary trigger costs nothing extra, since the data collection is already happening.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>The First Principles Thinker</summary>
+      <div class="adv-body">
+        <p>Ask what &ldquo;hidden gem&rdquo; actually means, because right now it's defined wrong. A deal is flagged against an &ldquo;original price&rdquo; that's community-typed text &mdash; often a manufacturer RRP nobody's charged in years, or an inflated &ldquo;was&rdquo; price built to manufacture a discount. The tool measures marketing copy, not value. The state file is accumulating real history &mdash; repurpose it to track actually-observed prices and flag against what things have genuinely sold for. A data problem, not a scraping problem, so it sidesteps the retailer-blocking wall already ruled out.</p>
+        <p>Second: interrogate the categories, not just the code. If a gift-occasion category's need has already passed, it's dead config quietly consuming attention twice daily, forever &mdash; because nothing in a zero-touch pipeline ever asks if it's still needed.</p>
+        <p>Third: don't reach for scraping more retailers &mdash; already tried, correctly rejected. The real gap is other crowd-curated aggregator sites that don't duplicate this one's blind spots.</p>
+      </div>
+    </details>
+  </div>
+
+  <div class="digroup">
+    <h2>Peer review, in full</h2>
+    <p class="sub">Five reviewers, each scoring all five anonymized responses blind.</p>
+
+    <details>
+      <summary>All five reviews</summary>
+      <div class="adv-body">
+        <p><strong>Reviewer 1</strong> &mdash; Strongest: Executor, for a threshold you could act on today plus a verification step nobody else proposed. Blind spot: Expansionist, the only response silent on reliability entirely. Missed by all: an alert needs a fix path for a non-developer, not just an alarm; the retailer-link step is its own separate failure surface.</p>
+        <p><strong>Reviewer 2</strong> &mdash; Strongest: Executor, for explicit cost/leverage ordering. Blind spot picked: First Principles (checked against the brief and found mistaken &mdash; discounted). Missed by all: whether hotukdeals tolerates twice-daily scraping from recognizable datacenter IPs at all; no way for the user to mark a bad flag over time.</p>
+        <p><strong>Reviewer 3</strong> &mdash; Strongest: Executor, same core insight plus a concrete verification step. Blind spot: Expansionist, purely additive while &ldquo;fully unattended&rdquo; was stressed twice in the brief. Missed by all: no regression-test fixture; no mention of SMTP credential expiry.</p>
+        <p><strong>Reviewer 4</strong> &mdash; Strongest: Executor, most actionable. Blind spot: Expansionist, scales the exact fragile surface the others flag. Missed by all: no regression fixture; unbounded state-file growth; GitHub's shared runner IPs as a distinct block vector.</p>
+        <p><strong>Reviewer 5</strong> &mdash; Strongest: Executor, correctly prioritized and testable. Blind spot: Expansionist, never engages reliability at all. Missed by all: GitHub Actions runner IPs are well-known datacenter ranges that sites like hotukdeals commonly block &mdash; a root cause every heartbeat proposal assumes away.</p>
+      </div>
+    </details>
+  </div>
+
+  <footer>
+    <span>Council convened via <span class="mono">/anthropic-skills:llm-council</span></span>
+    <span class="mono">Full transcript &middot; council-transcript-2026-08-14.md</span>
+  </footer>
+
+</div>
