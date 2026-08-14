@@ -198,18 +198,27 @@ accuracy of the price shown in the email.
     "name": "iPad (base)",
     "source_url": "https://www.hotukdeals.com/tag/ipad",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "ipad air", "ipad pro", "ipad mini"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "ipad air", "ipad pro", "ipad mini", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
     "max_price": 380,
     "min_discount_percent": 12,
     "currency": "£"
   },
   {
-    "name": "iPad Air/Pro",
+    "name": "iPad Air",
     "source_url": "https://www.hotukdeals.com/tag/ipad",
-    "include_keywords": ["ipad air", "ipad pro"],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector"],
+    "include_keywords": ["ipad air"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
     "max_price": 520,
     "min_discount_percent": 15,
+    "currency": "£"
+  },
+  {
+    "name": "Apple Promotions",
+    "source_url": "https://www.hotukdeals.com/tag/ipad",
+    "include_keywords": ["gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
+    "max_price": 500,
+    "min_discount_percent": 101,
     "currency": "£"
   }
 ]
@@ -229,9 +238,9 @@ The iPad tag page mixes every model together, and Apple's June 2026 UK
 price rise (£100–£200 across the board) pushed the base iPad to £429 —
 above the old £400 ceiling this category used to use, which meant it had
 basically stopped catching anything. A single budget/discount pair can't
-sensibly cover a £429 base iPad and an £819+ iPad Pro, so this is split
-into two categories that both watch the same `/tag/ipad` page but apply
-different price bars:
+sensibly cover a £429 base iPad and an £819+ iPad Pro, so iPad, iPad
+Air, and promotional offers are three separate categories that all watch
+the same `/tag/ipad` page:
 
 - **iPad (base)** — `exclude_keywords` rules out "ipad air"/"ipad
   pro"/"ipad mini" (as well as the usual accessory listings) so only the
@@ -239,33 +248,48 @@ different price bars:
   `min_discount_percent` (12%) are set to agree with each other: 12% off
   the £429 RRP lands right around £380, so either rule catches roughly
   the same real discount.
-- **iPad Air/Pro** — `include_keywords: ["ipad air", "ipad pro"]`
-  targets those two lines. `max_price` (£520) mainly catches Air deals
-  (RRP from £599); Pro deals (RRP from £819) will essentially always need
-  to clear the 15% discount bar instead, since a Pro at £520 would be an
-  unrealistic markdown.
+- **iPad Air** — `include_keywords: ["ipad air"]` targets that line
+  specifically. `max_price` (£520) sits comfortably above the £599 RRP
+  at a real discount.
+- **Apple Promotions** — a different *kind* of deal entirely: not a
+  discounted product, but things like "Up to £120 Gift Card with
+  Qualifying MacBook or iPad Purchase". These get flagged separately
+  rather than folded into "iPad (base)" (which is where they used to
+  land, misleadingly, since the price-extraction regex reads the £120
+  gift-card value as if it were an iPad's price — see the accuracy note
+  below). `min_discount_percent: 101` is deliberately unreachable
+  (>100%) since a discount percentage doesn't really apply to a
+  gift-card promo; `max_price: 500` is just a generous ceiling so
+  basically any matching promo gets through — the real filter here is
+  the keyword list, not the price logic.
 
-iPad Mini is deliberately excluded from *both* categories (not
-interested in that model) — it's kept in `iPad (base)`'s
-`exclude_keywords` purely so a Mini listing doesn't get misjudged
-against the base-model's price bar, but it isn't included anywhere, so
-Mini deals never get flagged. Add `"ipad mini"` back to the Air/Pro
-category's `include_keywords` if that changes.
+iPad Pro and iPad Mini are both deliberately excluded from every
+category (not interested in either model) — Pro/Mini are kept in
+`iPad (base)`'s `exclude_keywords` purely so those listings don't get
+misjudged against the base-model's price bar, but neither is included
+anywhere, so they never get flagged. Add `"ipad pro"` or `"ipad mini"`
+to `iPad Air`'s `include_keywords` (and give it a category of its own,
+same pattern as above) if that changes.
 
-Both use two-word phrases (`"ipad air"`, `"ipad pro"`) rather than bare
-`"air"`/`"pro"` — bare `"pro"` would false-match unrelated text like
-"Apple Pencil **Pro**" or "**pro**tective case".
+Both `iPad (base)` and `iPad Air` also exclude the same promo-signaling
+keywords (`"gift card"`, `"trade-in"`, etc.) as `Apple Promotions`
+includes, so a given listing lands in exactly one of the three
+categories, never more than one.
+
+The two-word phrases (`"ipad air"`, `"ipad pro"`) are deliberate rather
+than bare `"air"`/`"pro"` — bare `"pro"` would false-match unrelated
+text like "Apple Pencil **Pro**" or "**pro**tective case".
 
 One thing worth knowing, seen when checking real listings on the tag
 page while building this: titles are sometimes promotional rather than
-a single priced product — e.g. "Up to £120 Gift Card with Qualifying
-iPad Purchase" — and the price-extraction regex has no way to tell a
-gift-card value apart from a genuine iPad price, so it can occasionally
-misfire on those. This is the same regex-on-community-text limitation
-described in "A note on accuracy" below, not something specific to the
-iPad categories — always click through before buying.
+a single priced product, and the price-extraction regex has no way to
+tell a gift-card value apart from a genuine iPad price — which is
+exactly why `Apple Promotions` exists as its own category now instead
+of letting that ambiguity contaminate the price-based ones. This is the
+same regex-on-community-text limitation described in "A note on
+accuracy" below — always click through before buying.
 
-Adjust the two `max_price`/`min_discount_percent` pairs any time Apple's
+Adjust the `max_price`/`min_discount_percent` pairs any time Apple's
 pricing shifts again, or if you decide you only care about one tier —
 just delete the other category's object from the array.
 
