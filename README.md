@@ -120,8 +120,20 @@ to scan, each pointing at a hotukdeals page (e.g. a `/tag/laptop` or
 4. Flags it as a **gem** if it's cheap enough (`max_price`) OR discounted
    enough (`min_discount_percent`) — either one qualifies, matching what
    you asked for.
-5. Emails you for anything new, and remembers the URL so it won't
-   ping you again for the same listing.
+5. Collects every new gem found across **all** categories into one run,
+   then sends a **single digest email** grouped by category — not one
+   email per deal. Keeps your inbox readable as you add more categories.
+   Remembers each URL it's already flagged, so the same listing won't
+   appear in a future digest.
+
+The digest is sent as a styled HTML email (deal "cards" with title,
+price, was-price/discount badge, and a "View deal" button, grouped and
+sorted best-discount-first within each category) with a plain-text
+fallback part for clients that don't render HTML. Built in
+`deal_finder.py`'s `_render_html_digest`/`_render_text_digest`;
+`notify.py` just sends whatever subject/body/html_body it's given, so
+`check_prices.py`'s single-product alerts are unaffected and stay
+plain text.
 
 ### watch_categories.json
 
@@ -134,6 +146,24 @@ to scan, each pointing at a hotukdeals page (e.g. a `/tag/laptop` or
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
     "max_price": 450,
     "min_discount_percent": 25,
+    "currency": "£"
+  },
+  {
+    "name": "iPad (base)",
+    "source_url": "https://www.hotukdeals.com/tag/ipad",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "ipad air", "ipad pro", "ipad mini"],
+    "max_price": 380,
+    "min_discount_percent": 12,
+    "currency": "£"
+  },
+  {
+    "name": "iPad Air/Pro",
+    "source_url": "https://www.hotukdeals.com/tag/ipad",
+    "include_keywords": ["ipad air", "ipad pro"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector"],
+    "max_price": 520,
+    "min_discount_percent": 15,
     "currency": "£"
   }
 ]
@@ -148,6 +178,50 @@ how refurbished/preowned/renewed units get filtered out even if they
 otherwise fit the RAM and price criteria. Add or remove words from
 either list as your criteria change — for example, add `"macbook"` or
 `"chromebook"` to `exclude_keywords` if you want Windows laptops only.
+
+The iPad tag page mixes every model together, and Apple's June 2026 UK
+price rise (£100–£200 across the board) pushed the base iPad to £429 —
+above the old £400 ceiling this category used to use, which meant it had
+basically stopped catching anything. A single budget/discount pair can't
+sensibly cover a £429 base iPad and an £819+ iPad Pro, so this is split
+into two categories that both watch the same `/tag/ipad` page but apply
+different price bars:
+
+- **iPad (base)** — `exclude_keywords` rules out "ipad air"/"ipad
+  pro"/"ipad mini" (as well as the usual accessory listings) so only the
+  entry-level line is considered. `max_price` (£380) and
+  `min_discount_percent` (12%) are set to agree with each other: 12% off
+  the £429 RRP lands right around £380, so either rule catches roughly
+  the same real discount.
+- **iPad Air/Pro** — `include_keywords: ["ipad air", "ipad pro"]`
+  targets those two lines. `max_price` (£520) mainly catches Air deals
+  (RRP from £599); Pro deals (RRP from £819) will essentially always need
+  to clear the 15% discount bar instead, since a Pro at £520 would be an
+  unrealistic markdown.
+
+iPad Mini is deliberately excluded from *both* categories (not
+interested in that model) — it's kept in `iPad (base)`'s
+`exclude_keywords` purely so a Mini listing doesn't get misjudged
+against the base-model's price bar, but it isn't included anywhere, so
+Mini deals never get flagged. Add `"ipad mini"` back to the Air/Pro
+category's `include_keywords` if that changes.
+
+Both use two-word phrases (`"ipad air"`, `"ipad pro"`) rather than bare
+`"air"`/`"pro"` — bare `"pro"` would false-match unrelated text like
+"Apple Pencil **Pro**" or "**pro**tective case".
+
+One thing worth knowing, seen when checking real listings on the tag
+page while building this: titles are sometimes promotional rather than
+a single priced product — e.g. "Up to £120 Gift Card with Qualifying
+iPad Purchase" — and the price-extraction regex has no way to tell a
+gift-card value apart from a genuine iPad price, so it can occasionally
+misfire on those. This is the same regex-on-community-text limitation
+described in "A note on accuracy" below, not something specific to the
+iPad categories — always click through before buying.
+
+Adjust the two `max_price`/`min_discount_percent` pairs any time Apple's
+pricing shifts again, or if you decide you only care about one tier —
+just delete the other category's object from the array.
 
 ### Using it for other items
 
@@ -177,8 +251,12 @@ before buying.
   skipped for that run and retried next time — it won't crash the others.
 - **Too many/few alerts**: adjust the cron schedule in
   `.github/workflows/price-check.yml` (e.g. `0 */12 * * *` for twice daily).
-- **No email arriving**: check the Actions log — `notify.py` prints exactly
-  which secret is missing if the SMTP login fails, and it never crashes the
-  run (a failed email just gets logged, other products/deals still process).
-  Double check you used an **app password**, not your normal account
-  password — most providers reject plain passwords for SMTP.
+- **No email arriving**: check the Actions run's **summary page** first — a
+  missing secret or failed SMTP send shows up there as a yellow/red
+  annotation (`notify.py` names exactly which secret is missing, or the
+  underlying connection/login error), not just buried in the step log.
+  Both connection failures (bad host, DNS, timeout) and SMTP-level failures
+  (bad login, rejected send) are caught — neither crashes the run, so other
+  products/categories still get checked either way. Double check you used
+  an **app password**, not your normal account password — most providers
+  reject plain passwords for SMTP.

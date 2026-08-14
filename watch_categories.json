@@ -7,5 +7,23 @@
     "max_price": 450,
     "min_discount_percent": 25,
     "currency": "£"
+  },
+  {
+    "name": "iPad (base)",
+    "source_url": "https://www.hotukdeals.com/tag/ipad",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "ipad air", "ipad pro", "ipad mini"],
+    "max_price": 380,
+    "min_discount_percent": 12,
+    "currency": "£"
+  },
+  {
+    "name": "iPad Air/Pro",
+    "source_url": "https://www.hotukdeals.com/tag/ipad",
+    "include_keywords": ["ipad air", "ipad pro"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector"],
+    "max_price": 520,
+    "min_discount_percent": 15,
+    "currency": "£"
   }
 ]

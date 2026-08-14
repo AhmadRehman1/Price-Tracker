@@ -12,6 +12,7 @@ Required environment variables (set as GitHub Actions secrets):
 
 import os
 import smtplib
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
@@ -20,14 +21,31 @@ SMTP_USERNAME = os.environ.get("SMTP_USERNAME", "").strip()
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "").strip()
 ALERT_EMAIL_TO = os.environ.get("ALERT_EMAIL_TO", "").strip()
 
+REQUIRED_VARS = {
+    "SMTP_HOST": SMTP_HOST,
+    "SMTP_USERNAME": SMTP_USERNAME,
+    "SMTP_PASSWORD": SMTP_PASSWORD,
+    "ALERT_EMAIL_TO": ALERT_EMAIL_TO,
+}
 
-def send_email(subject, body):
-    if not all([SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD, ALERT_EMAIL_TO]):
-        print("  [!] Email not configured (missing SMTP_HOST/SMTP_USERNAME/"
-              "SMTP_PASSWORD/ALERT_EMAIL_TO) — skipping notification.")
+
+def send_email(subject, body, html_body=None):
+    """Send subject/body over SMTP. Pass html_body too for an HTML+plain-text
+    multipart message (clients that can't render HTML fall back to `body`)."""
+    missing = [name for name, value in REQUIRED_VARS.items() if not value]
+    if missing:
+        # ::warning:: is a GitHub Actions annotation — shows up on the run
+        # summary page, not just buried in the step log.
+        print(f"::warning::Email not sent — missing secret(s): {', '.join(missing)}")
         return False
 
-    msg = MIMEText(body)
+    if html_body:
+        msg = MIMEMultipart("alternative")
+        msg.attach(MIMEText(body, "plain"))
+        msg.attach(MIMEText(html_body, "html"))
+    else:
+        msg = MIMEText(body, "plain")
+
     msg["Subject"] = subject
     msg["From"] = SMTP_USERNAME
     msg["To"] = ALERT_EMAIL_TO
@@ -39,6 +57,10 @@ def send_email(subject, body):
             server.sendmail(SMTP_USERNAME, [ALERT_EMAIL_TO], msg.as_string())
         print(f"  [+] Email sent: {subject}")
         return True
-    except smtplib.SMTPException as e:
-        print(f"  [!] Failed to send email: {e}")
+    except (smtplib.SMTPException, OSError) as e:
+        # OSError covers connection/DNS/timeout failures (socket.gaierror,
+        # ConnectionRefusedError, TimeoutError, ssl.SSLError) — none of those
+        # are smtplib.SMTPException subclasses, so without this they'd crash
+        # the whole run instead of just failing this one notification.
+        print(f"::error::Failed to send email ({type(e).__name__}): {e}")
         return False

@@ -16,6 +16,7 @@ different source_url (e.g. https://www.hotukdeals.com/tag/keyboards).
 Run manually with:  python deal_finder.py
 """
 
+import html
 import json
 import os
 import re
@@ -143,18 +144,28 @@ def evaluate_deal(title, current_price, original_price, category):
     return reasons
 
 
-def send_gem_alert(category_name, title, url, current_price, reasons, currency):
+def build_gem_entry(category_name, title, url, current_price, original_price, reasons, currency):
     price_str = f"{currency}{current_price:.2f}" if current_price is not None else "price unclear"
-    subject = f"Hidden gem ({category_name}): {title[:60]}"
-    body = (
-        f"{title}\n\n"
-        f"{price_str} — {'; '.join(reasons)}\n\n"
-        f"{url}"
-    )
-    send_email(subject, body)
+    discount_pct = None
+    original_price_str = None
+    savings_str = None
+    if current_price is not None and original_price and original_price > current_price:
+        discount_pct = round((1 - current_price / original_price) * 100)
+        original_price_str = f"{currency}{original_price:.2f}"
+        savings_str = f"{currency}{original_price - current_price:.2f}"
+    return {
+        "category": category_name,
+        "title": title,
+        "url": url,
+        "price_str": price_str,
+        "original_price_str": original_price_str,
+        "discount_pct": discount_pct,
+        "savings_str": savings_str,
+        "reasons": reasons,
+    }
 
 
-def process_category(category, state):
+def process_category(category, state, all_gems):
     name = category["name"]
     print(f"Scanning: {name} ({category['source_url']})")
     cat_state = state.setdefault(name, {"seen_urls": []})
@@ -180,16 +191,21 @@ def process_category(category, state):
                                  category.get("exclude_keywords", [])):
             continue
 
-        text = nearby_text(deal["anchor"])
-        current_price, original_price = extract_prices(text)
-
-        reasons = evaluate_deal(deal["title"], current_price, original_price, category)
+        try:
+            text = nearby_text(deal["anchor"])
+            current_price, original_price = extract_prices(text)
+            reasons = evaluate_deal(deal["title"], current_price, original_price, category)
+        except Exception as e:
+            # One malformed listing shouldn't take down the whole run — skip it,
+            # leave it unmarked in `seen` so it gets another chance next time.
+            print(f"  [!] Skipping unparseable deal: {deal['title'][:60]} ({e})")
+            continue
 
         seen.add(deal["url"])  # mark as seen either way, so we don't re-check non-matches forever
 
         if reasons:
             print(f"  [+] Gem: {deal['title'][:70]} -> {reasons}")
-            send_gem_alert(name, deal["title"], deal["url"], current_price, reasons, category["currency"])
+            all_gems.append(build_gem_entry(name, deal["title"], deal["url"], current_price, original_price, reasons, category["currency"]))
             new_gems += 1
 
     # Trim state so it doesn't grow forever.
@@ -197,6 +213,146 @@ def process_category(category, state):
     cat_state["last_checked"] = datetime.now(timezone.utc).isoformat()
     if new_gems == 0:
         print("  No new gems this run.")
+
+
+FONT_STACK = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+
+
+def _render_text_digest(by_category, total, timestamp):
+    """Plain-text fallback for clients that don't render HTML."""
+    lines = [
+        f"{total} hidden gem{'s' if total != 1 else ''} found across "
+        f"{len(by_category)} categor{'y' if len(by_category) == 1 else 'ies'} — {timestamp}",
+        "",
+    ]
+    for category_name, gems in by_category.items():
+        lines.append(f"=== {category_name} ({len(gems)}) ===")
+        for i, gem in enumerate(gems, 1):
+            lines.append(f"{i}. {gem['title']}")
+            if gem["discount_pct"] is not None:
+                lines.append(
+                    f"   {gem['price_str']} (was {gem['original_price_str']}, "
+                    f"{gem['discount_pct']}% off, save {gem['savings_str']})"
+                )
+            else:
+                lines.append(f"   {gem['price_str']}")
+            lines.append(f"   {'; '.join(gem['reasons'])}")
+            lines.append(f"   {gem['url']}")
+            lines.append("")
+        lines.append("")
+    lines.append(
+        "Prices are parsed from hotukdeals listings and may be inaccurate — "
+        "always confirm on the retailer's page before buying."
+    )
+    return "\n".join(lines).strip()
+
+
+def _gem_card_html(gem):
+    title = html.escape(gem["title"])
+    url = html.escape(gem["url"])
+    reasons = html.escape("; ".join(gem["reasons"]))
+
+    if gem["discount_pct"] is not None:
+        price_row = f"""
+          <td style="font-size:22px;font-weight:800;color:#111827;padding-right:8px;">{html.escape(gem['price_str'])}</td>
+          <td style="font-size:14px;color:#9ca3af;text-decoration:line-through;padding-right:8px;">{html.escape(gem['original_price_str'])}</td>
+          <td><span style="background-color:#dcfce7;color:#166534;font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;white-space:nowrap;">{gem['discount_pct']}% OFF</span></td>
+        """
+    else:
+        price_row = f'<td style="font-size:22px;font-weight:800;color:#111827;">{html.escape(gem["price_str"])}</td>'
+
+    return f"""
+    <tr><td style="padding:0 32px 16px 32px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:10px;">
+        <tr><td style="padding:18px 20px;">
+          <div style="font-size:15px;font-weight:600;color:#111827;line-height:1.4;font-family:{FONT_STACK};">{title}</div>
+          <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:10px;"><tr>{price_row}</tr></table>
+          <div style="font-size:12px;color:#6b7280;margin-top:8px;font-family:{FONT_STACK};">{reasons}</div>
+          <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:14px;"><tr>
+            <td style="border-radius:6px;background-color:#2563eb;">
+              <a href="{url}" style="display:inline-block;padding:10px 18px;font-size:13px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:6px;font-family:{FONT_STACK};">View deal &rarr;</a>
+            </td>
+          </tr></table>
+        </td></tr>
+      </table>
+    </td></tr>
+    """
+
+
+def _render_html_digest(by_category, total, timestamp):
+    """Card-based HTML digest, table-layout + inline styles throughout since
+    that's what actually renders consistently across Gmail/Outlook/Apple Mail."""
+    category_count = len(by_category)
+    sections = []
+    for category_name, gems in by_category.items():
+        sections.append(f"""
+        <tr><td style="padding:24px 32px 12px 32px;">
+          <div style="font-size:13px;font-weight:700;color:#111827;text-transform:uppercase;letter-spacing:0.06em;border-bottom:2px solid #e5e7eb;padding-bottom:10px;font-family:{FONT_STACK};">
+            {html.escape(category_name)} &middot; {len(gems)} deal{'s' if len(gems) != 1 else ''}
+          </div>
+        </td></tr>
+        """)
+        for gem in gems:
+            sections.append(_gem_card_html(gem))
+
+    body = "".join(sections)
+
+    return f"""\
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hidden gem deals</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f4f7;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f7;padding:24px 0;">
+<tr><td align="center">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background-color:#ffffff;border-radius:12px;overflow:hidden;">
+<tr><td style="background-color:#111827;padding:28px 32px;">
+  <div style="color:#ffffff;font-size:20px;font-weight:700;font-family:{FONT_STACK};">Hidden Gem Deals</div>
+  <div style="color:#9ca3af;font-size:13px;margin-top:6px;font-family:{FONT_STACK};">
+    {total} deal{'s' if total != 1 else ''} found across {category_count} categor{'y' if category_count == 1 else 'ies'} &middot; {timestamp}
+  </div>
+</td></tr>
+{body}
+<tr><td style="padding:20px 32px 26px 32px;background-color:#f9fafb;border-top:1px solid #e5e7eb;">
+  <div style="font-size:11px;color:#9ca3af;line-height:1.6;font-family:{FONT_STACK};">
+    Prices are parsed from hotukdeals listings and may be inaccurate — always confirm on the retailer's page before buying.<br>
+    Sent automatically by deal_finder.py every 6 hours.
+  </div>
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>
+"""
+
+
+def send_digest_email(all_gems):
+    """One email covering every new gem found this run, grouped by category,
+    instead of a separate email per deal. Sent as HTML with a plain-text
+    fallback part for clients that don't render HTML."""
+    by_category = {}
+    for gem in all_gems:
+        by_category.setdefault(gem["category"], []).append(gem)
+
+    # Best discount first within each category; undiscounted "cheap outright"
+    # gems (no discount_pct) sort after the discounted ones.
+    for gems in by_category.values():
+        gems.sort(key=lambda g: (g["discount_pct"] is None, -(g["discount_pct"] or 0)))
+
+    total = len(all_gems)
+    timestamp = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+    subject = (
+        f"{total} hidden gem{'s' if total != 1 else ''} found across "
+        f"{len(by_category)} categor{'y' if len(by_category) == 1 else 'ies'}"
+    )
+
+    text_body = _render_text_digest(by_category, total, timestamp)
+    html_body = _render_html_digest(by_category, total, timestamp)
+    send_email(subject, text_body, html_body=html_body)
 
 
 def main():
@@ -207,10 +363,17 @@ def main():
         print("No categories configured in watch_categories.json — nothing to do.")
         return
 
+    all_gems = []
     for category in categories:
-        process_category(category, state)
+        process_category(category, state, all_gems)
 
     save_json(STATE_FILE, state)
+
+    if all_gems:
+        send_digest_email(all_gems)
+    else:
+        print("No new gems across any category this run — no email sent.")
+
     print("Done.")
 
 
