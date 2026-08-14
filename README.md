@@ -9,8 +9,9 @@ Two tools, one repo:
   steeply discounted, even if you've never seen that exact listing before.
   Good for "find me something good" rather than tracking one URL.
 
-Both run free on GitHub Actions every 6 hours — no server, no laptop that
-has to stay on — and email you (via `notify.py`, shared by both scripts).
+Both run free on GitHub Actions twice a day (6am and 6pm UTC) — no
+server, no laptop that has to stay on — and email you (via `notify.py`,
+shared by both scripts).
 
 ## Public or private repo?
 
@@ -20,8 +21,8 @@ the code itself), but `products.json` and `watch_categories.json` reveal
 things like your budget and what you're shopping for — not sensitive,
 but no reason to make it public either. GitHub Actions works exactly
 the same on a private repo, and the free tier gives 2,000 Actions
-minutes/month — this workflow uses a couple of minutes per run, 4 times
-a day, so nowhere close to that limit.
+minutes/month — this workflow uses a couple of minutes per run, twice a
+day, so nowhere close to that limit.
 
 To switch: repo page → **Settings** → scroll to the **Danger Zone** at
 the bottom → **Change visibility** → **Make private**.
@@ -37,8 +38,9 @@ the bottom → **Change visibility** → **Make private**.
   3. common price meta tags (Shopify/OpenGraph style)
 - `state.json` — auto-generated, remembers the last price and last alert so
   you don't get pinged repeatedly for the same drop.
-- `.github/workflows/price-check.yml` — runs the script every 6 hours for
-  free via GitHub Actions, and commits the updated state back to the repo.
+- `.github/workflows/price-check.yml` — runs the script twice a day (6am
+  and 6pm UTC) for free via GitHub Actions, and commits the updated
+  state back to the repo.
 
 ## Setup (10 minutes)
 
@@ -66,7 +68,7 @@ the bottom → **Change visibility** → **Make private**.
    prices (see below).
 
 5. **Enable Actions** if prompted (Actions tab → "I understand, enable").
-   The workflow runs automatically every 6 hours, or you can trigger it
+   The workflow runs automatically twice a day (6am/6pm UTC), or you can trigger it
    manually: Actions → Price Check → Run workflow.
 
 ## Editing products.json
@@ -120,20 +122,64 @@ to scan, each pointing at a hotukdeals page (e.g. a `/tag/laptop` or
 4. Flags it as a **gem** if it's cheap enough (`max_price`) OR discounted
    enough (`min_discount_percent`) — either one qualifies, matching what
    you asked for.
-5. Collects every new gem found across **all** categories into one run,
+5. For each gem, resolves the real retailer link (see below) so the
+   email points at the actual product page, not just the hotukdeals
+   discussion thread.
+6. Collects every new gem found across **all** categories into one run,
    then sends a **single digest email** grouped by category — not one
    email per deal. Keeps your inbox readable as you add more categories.
    Remembers each URL it's already flagged, so the same listing won't
    appear in a future digest.
 
 The digest is sent as a styled HTML email (deal "cards" with title,
-price, was-price/discount badge, and a "View deal" button, grouped and
-sorted best-discount-first within each category) with a plain-text
-fallback part for clients that don't render HTML. Built in
-`deal_finder.py`'s `_render_html_digest`/`_render_text_digest`;
-`notify.py` just sends whatever subject/body/html_body it's given, so
-`check_prices.py`'s single-product alerts are unaffected and stay
-plain text.
+retailer name, price, was-price/discount badge, and a "View at
+<retailer>" button, grouped and sorted best-discount-first within each
+category) with a plain-text fallback part for clients that don't render
+HTML. Built in `deal_finder.py`'s `_render_html_digest`/
+`_render_text_digest`; `notify.py` just sends whatever
+subject/body/html_body it's given, so `check_prices.py`'s single-product
+alerts are unaffected and stay plain text.
+
+### Retailer links
+
+hotukdeals' own "Get deal" button has no static link in the page HTML —
+the real destination is only resolved by their own JavaScript at click
+time, presumably to protect their affiliate tracking. Direct scraping of
+retailer sites isn't an option either: Currys, Argos, and AO.com all
+return `403 Forbidden` to plain automated requests (standard bot
+detection), and John Lewis just times out — confirmed by testing all
+four directly. None of that blocks real browser traffic, only
+script-like requests, which is exactly what a GitHub Actions runner is.
+
+What *does* work: each hotukdeals deal page embeds a small hydration
+JSON blob in its raw HTML (no JavaScript execution needed to see it)
+containing `merchantName` (e.g. `"Currys"`) and
+`linkCloakedItemMainButton` — a link to
+`hotukdeals.com/visit/threadmain/<id>`, which is a genuine stateless
+HTTP redirect (confirmed with `fetch(..., {redirect: 'manual'})`
+returning `opaqueredirect`, and by requesting it fresh with no cookies
+or referrer and landing on the real retailer page both times). So for
+every gem, `resolve_retailer_link()` in `deal_finder.py`:
+
+1. Fetches the deal's own hotukdeals page (one extra request).
+2. Regex-extracts `merchantName` and the cloaked `/visit/` URL from the
+   embedded JSON.
+3. Follows that URL with `requests.get(..., allow_redirects=True)` and
+   reads `response.url` — the real retailer product page, affiliate
+   tracking params and all.
+
+If any step fails — page fetch error, the JSON shape changes, redirect
+times out — it falls back to linking to the hotukdeals thread instead
+of leaving a broken or missing link. You'll see `retailer link resolved`
+or `couldn't resolve a retailer link` printed per gem in the run log
+either way. This only runs for deals that already passed the
+keyword/price filter, not all 30-ish links on a page, so it's a small,
+bounded number of extra requests per run.
+
+One thing this does *not* change: prices themselves are still parsed
+from hotukdeals' community-written text (see "A note on accuracy"
+below) — only the link destination is now the real retailer, not the
+accuracy of the price shown in the email.
 
 ### watch_categories.json
 
@@ -250,7 +296,9 @@ before buying.
   hits) may occasionally block the scraper. If a product errors out, it's
   skipped for that run and retried next time — it won't crash the others.
 - **Too many/few alerts**: adjust the cron schedule in
-  `.github/workflows/price-check.yml` (e.g. `0 */12 * * *` for twice daily).
+  `.github/workflows/price-check.yml` — currently `0 6,18 * * *` (6am/6pm
+  UTC). Use an interval like `0 */6 * * *` instead if you'd rather run
+  every N hours than at fixed times.
 - **No email arriving**: check the Actions run's **summary page** first — a
   missing secret or failed SMTP send shows up there as a yellow/red
   annotation (`notify.py` names exactly which secret is missing, or the

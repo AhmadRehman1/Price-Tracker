@@ -2,8 +2,11 @@ name: Price Check
 
 on:
   schedule:
-    # Every 6 hours. Edit the cron string to change frequency.
-    - cron: "0 */6 * * *"
+    # Twice daily at 6am and 6pm UTC. Note: this is UTC, not UK local time —
+    # during BST (UK summer time, UTC+1) this lands at 7am/7pm local; during
+    # GMT (winter) it's exactly 6am/6pm local. Adjust the hours below if you
+    # want to compensate for that.
+    - cron: "0 6,18 * * *"
   workflow_dispatch: {}   # lets you trigger a run manually from the Actions tab
 
 permissions:

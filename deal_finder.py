@@ -45,6 +45,13 @@ PRICE_RE = re.compile(r"£\s?(\d[\d,]*(?:\.\d{1,2})?)")
 # Matches "was £499", "RRP £499", "was £499.99"
 WAS_PRICE_RE = re.compile(r"(?:was|rrp|originally)\s*£\s?(\d[\d,]*(?:\.\d{1,2})?)", re.IGNORECASE)
 
+# Each hotukdeals deal page embeds a hydration JSON blob with the retailer
+# name and a cloaked outbound link — present in the raw HTML (no JS needed).
+# The "Get deal" button itself has no static href; this is the only way to
+# get the real retailer URL without a full browser.
+MERCHANT_NAME_RE = re.compile(r'"merchantName":"([^"]*)"')
+CLOAKED_LINK_RE = re.compile(r'"linkCloakedItemMainButton":"([^"]*)"')
+
 
 def load_json(path, default):
     if not os.path.exists(path):
@@ -144,7 +151,38 @@ def evaluate_deal(title, current_price, original_price, category):
     return reasons
 
 
-def build_gem_entry(category_name, title, url, current_price, original_price, reasons, currency):
+def resolve_retailer_link(deal_url):
+    """Visit the hotukdeals deal page and follow its cloaked outbound link to
+    the real retailer product page. Returns (retailer_url, retailer_name) —
+    either can be None if that part couldn't be resolved; callers should fall
+    back to the hotukdeals deal_url itself when retailer_url is None."""
+    try:
+        resp = requests.get(deal_url, headers=HEADERS, timeout=20)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        print(f"  [!] Couldn't fetch deal page for retailer link: {e}")
+        return None, None
+
+    merchant_match = MERCHANT_NAME_RE.search(resp.text)
+    retailer_name = merchant_match.group(1) if merchant_match else None
+
+    cloaked_match = CLOAKED_LINK_RE.search(resp.text)
+    if not cloaked_match:
+        return None, retailer_name
+    cloaked_url = cloaked_match.group(1).replace("\\/", "/")
+
+    try:
+        redirect_resp = requests.get(cloaked_url, headers=HEADERS, timeout=15, allow_redirects=True)
+        retailer_url = redirect_resp.url
+    except requests.RequestException as e:
+        print(f"  [!] Couldn't follow retailer redirect: {e}")
+        return None, retailer_name
+
+    return retailer_url, retailer_name
+
+
+def build_gem_entry(category_name, title, url, current_price, original_price, reasons, currency,
+                     retailer_url=None, retailer_name=None):
     price_str = f"{currency}{current_price:.2f}" if current_price is not None else "price unclear"
     discount_pct = None
     original_price_str = None
@@ -162,6 +200,10 @@ def build_gem_entry(category_name, title, url, current_price, original_price, re
         "discount_pct": discount_pct,
         "savings_str": savings_str,
         "reasons": reasons,
+        # Link to the real retailer page when we managed to resolve one;
+        # otherwise fall back to the hotukdeals thread itself.
+        "link_url": retailer_url or url,
+        "retailer_name": retailer_name,
     }
 
 
@@ -205,7 +247,15 @@ def process_category(category, state, all_gems):
 
         if reasons:
             print(f"  [+] Gem: {deal['title'][:70]} -> {reasons}")
-            all_gems.append(build_gem_entry(name, deal["title"], deal["url"], current_price, original_price, reasons, category["currency"]))
+            retailer_url, retailer_name = resolve_retailer_link(deal["url"])
+            if retailer_url:
+                print(f"      -> retailer link resolved: {retailer_name or '?'} ({retailer_url[:80]})")
+            else:
+                print(f"      -> couldn't resolve a retailer link, linking to hotukdeals instead")
+            all_gems.append(build_gem_entry(
+                name, deal["title"], deal["url"], current_price, original_price, reasons,
+                category["currency"], retailer_url=retailer_url, retailer_name=retailer_name,
+            ))
             new_gems += 1
 
     # Trim state so it doesn't grow forever.
@@ -252,7 +302,8 @@ def _render_text_digest(by_category, total, timestamp):
     for category_name, gems in by_category.items():
         lines.append(f"=== {category_name} ({len(gems)}) ===")
         for i, gem in enumerate(gems, 1):
-            lines.append(f"{i}. {gem['title']}")
+            retailer_tag = f" [{gem['retailer_name']}]" if gem["retailer_name"] else ""
+            lines.append(f"{i}. {gem['title']}{retailer_tag}")
             if gem["discount_pct"] is not None:
                 lines.append(
                     f"   {gem['price_str']} (was {gem['original_price_str']}, "
@@ -261,12 +312,13 @@ def _render_text_digest(by_category, total, timestamp):
             else:
                 lines.append(f"   {gem['price_str']}")
             lines.append(f"   {'; '.join(gem['reasons'])}")
-            lines.append(f"   {gem['url']}")
+            lines.append(f"   {gem['link_url']}")
             lines.append("")
         lines.append("")
     lines.append(
-        "Prices are parsed from hotukdeals listings and may be inaccurate — "
-        "always confirm on the retailer's page before buying."
+        "Links go to the retailer when a real product link could be resolved, "
+        "otherwise to the hotukdeals listing. Prices are parsed automatically "
+        "and may be inaccurate — always confirm on the retailer's page before buying."
     )
     return "\n".join(lines).strip()
 
@@ -291,18 +343,31 @@ def _cta_button_html(url, label="View deal"):
     """
 
 
+def _retailer_tag_html(gem):
+    """Small eyebrow label above the title naming the retailer, when known."""
+    if not gem["retailer_name"]:
+        return ""
+    return (
+        f'<div style="font-size:11px;font-weight:700;color:{ACCENT};'
+        f'text-transform:uppercase;letter-spacing:0.05em;margin-bottom:5px;'
+        f'font-family:{FONT_STACK};">{html.escape(gem["retailer_name"])}</div>'
+    )
+
+
 def _gem_card_html(gem):
     title = html.escape(gem["title"])
     reasons = html.escape("; ".join(gem["reasons"]))
+    cta_label = f"View at {gem['retailer_name']}" if gem["retailer_name"] else "View deal"
 
     return f"""
     <tr><td style="padding:0 32px 16px 32px;">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid {BORDER};border-radius:12px;box-shadow:0 1px 3px rgba(15,23,42,0.06);">
         <tr><td style="padding:20px 22px;">
+          {_retailer_tag_html(gem)}
           <div style="font-size:15px;font-weight:600;color:{TEXT_PRIMARY};line-height:1.45;font-family:{FONT_STACK};">{title}</div>
           <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>{_price_block_html(gem)}</tr></table>
           <div style="font-size:12px;color:{TEXT_SECONDARY};margin-top:9px;font-family:{FONT_STACK};">{reasons}</div>
-          {_cta_button_html(gem['url'])}
+          {_cta_button_html(gem['link_url'], label=cta_label)}
         </td></tr>
       </table>
     </td></tr>
@@ -316,7 +381,9 @@ def _hero_html(top_gem):
         return ""
     title = html.escape(top_gem["title"])
     category = html.escape(top_gem["category"])
+    eyebrow = f"{category} &middot; {html.escape(top_gem['retailer_name'])}" if top_gem["retailer_name"] else category
     reasons = html.escape("; ".join(top_gem["reasons"]))
+    cta_label = f"Grab this deal at {top_gem['retailer_name']}" if top_gem["retailer_name"] else "Grab this deal"
     return f"""
     <tr><td style="padding:28px 32px 4px 32px;">
       <span style="display:inline-block;background-color:{HERO_BG};color:#92660a;font-size:11px;font-weight:800;padding:5px 12px;border-radius:999px;letter-spacing:0.04em;text-transform:uppercase;font-family:{FONT_STACK};">&#9733; Best deal this run</span>
@@ -324,11 +391,11 @@ def _hero_html(top_gem):
     <tr><td style="padding:12px 32px 0 32px;">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:{HERO_BG};border:1px solid {HERO_BORDER};border-radius:14px;">
         <tr><td style="padding:22px 24px;">
-          <div style="font-size:11px;font-weight:700;color:#92660a;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;font-family:{FONT_STACK};">{category}</div>
+          <div style="font-size:11px;font-weight:700;color:#92660a;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;font-family:{FONT_STACK};">{eyebrow}</div>
           <div style="font-size:17px;font-weight:700;color:{TEXT_PRIMARY};line-height:1.4;font-family:{FONT_STACK};">{title}</div>
           <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>{_price_block_html(top_gem)}</tr></table>
           <div style="font-size:12px;color:#7c5a0a;margin-top:9px;font-family:{FONT_STACK};">{reasons}</div>
-          {_cta_button_html(top_gem['url'], label="Grab this deal")}
+          {_cta_button_html(top_gem['link_url'], label=cta_label)}
         </td></tr>
       </table>
     </td></tr>
