@@ -170,6 +170,10 @@ def main():
 
     if not products:
         print("No products configured in products.json — nothing to do.")
+        # Write state.json even when empty: the workflow's commit step does a
+        # literal `git add state.json`, which hard-fails ("pathspec did not
+        # match any files") if the file has never existed at all.
+        save_json(STATE_FILE, state)
         return
 
     now = datetime.now(timezone.utc).isoformat()
