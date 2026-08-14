@@ -27,7 +27,7 @@
     "currency": "£"
   },
   {
-    "name": "Apple Promotions",
+    "name": "Promotions",
     "source_url": "https://www.hotukdeals.com/tag/ipad",
     "include_keywords": ["gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],

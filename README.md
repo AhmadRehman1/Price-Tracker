@@ -213,7 +213,7 @@ accuracy of the price shown in the email.
     "currency": "£"
   },
   {
-    "name": "Apple Promotions",
+    "name": "Promotions",
     "source_url": "https://www.hotukdeals.com/tag/ipad",
     "include_keywords": ["gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
@@ -251,7 +251,7 @@ the same `/tag/ipad` page:
 - **iPad Air** — `include_keywords: ["ipad air"]` targets that line
   specifically. `max_price` (£520) sits comfortably above the £599 RRP
   at a real discount.
-- **Apple Promotions** — a different *kind* of deal entirely: not a
+- **Promotions** — a different *kind* of deal entirely: not a
   discounted product, but things like "Up to £120 Gift Card with
   Qualifying MacBook or iPad Purchase". These get flagged separately
   rather than folded into "iPad (base)" (which is where they used to
@@ -261,7 +261,13 @@ the same `/tag/ipad` page:
   (>100%) since a discount percentage doesn't really apply to a
   gift-card promo; `max_price: 500` is just a generous ceiling so
   basically any matching promo gets through — the real filter here is
-  the keyword list, not the price logic.
+  the keyword list, not the price logic. Named generically rather than
+  "Apple Promotions" since the same pattern (gift card / trade-in /
+  student discount keywords, generous price ceiling) works for any
+  retailer's promo — it's just scoped to the `/tag/ipad` page for now,
+  same as the categories above it. Point `source_url` at a different
+  tag/search page (or add another `Promotions`-style category for it)
+  to catch other companies' special offers.
 
 iPad Pro and iPad Mini are both deliberately excluded from every
 category (not interested in either model) — Pro/Mini are kept in
@@ -272,9 +278,9 @@ to `iPad Air`'s `include_keywords` (and give it a category of its own,
 same pattern as above) if that changes.
 
 Both `iPad (base)` and `iPad Air` also exclude the same promo-signaling
-keywords (`"gift card"`, `"trade-in"`, etc.) as `Apple Promotions`
-includes, so a given listing lands in exactly one of the three
-categories, never more than one.
+keywords (`"gift card"`, `"trade-in"`, etc.) as `Promotions` includes,
+so a given listing lands in exactly one of the three categories, never
+more than one.
 
 The two-word phrases (`"ipad air"`, `"ipad pro"`) are deliberate rather
 than bare `"air"`/`"pro"` — bare `"pro"` would false-match unrelated
@@ -284,8 +290,8 @@ One thing worth knowing, seen when checking real listings on the tag
 page while building this: titles are sometimes promotional rather than
 a single priced product, and the price-extraction regex has no way to
 tell a gift-card value apart from a genuine iPad price — which is
-exactly why `Apple Promotions` exists as its own category now instead
-of letting that ambiguity contaminate the price-based ones. This is the
+exactly why `Promotions` exists as its own category now instead of
+letting that ambiguity contaminate the price-based ones. This is the
 same regex-on-community-text limitation described in "A note on
 accuracy" below — always click through before buying.
 
