@@ -12,6 +12,20 @@ Two tools, one repo:
 Both run free on GitHub Actions every 6 hours — no server, no laptop that
 has to stay on — and email you (via `notify.py`, shared by both scripts).
 
+## Public or private repo?
+
+Private is the better default here. Nothing in the code is secret (your
+5 SMTP credentials live in encrypted GitHub Secrets either way, never in
+the code itself), but `products.json` and `watch_categories.json` reveal
+things like your budget and what you're shopping for — not sensitive,
+but no reason to make it public either. GitHub Actions works exactly
+the same on a private repo, and the free tier gives 2,000 Actions
+minutes/month — this workflow uses a couple of minutes per run, 4 times
+a day, so nowhere close to that limit.
+
+To switch: repo page → **Settings** → scroll to the **Danger Zone** at
+the bottom → **Change visibility** → **Make private**.
+
 ## Price tracker: how it works
 
 - `products.json` — the list of things you're watching, one entry per product.
@@ -57,12 +71,16 @@ has to stay on — and email you (via `notify.py`, shared by both scripts).
 
 ## Editing products.json
 
+`products.json` is currently empty (`[]`) — it's for watching one exact
+product URL you name yourself, e.g. if a specific laptop listing catches
+your eye and you want to track it falling further. To add one:
+
 ```json
 [
   {
-    "name": "Wooting 60HE v2 - Aluminium Black",
+    "name": "Descriptive name",
     "url": "https://retailer-site.com/product-page",
-    "threshold": 220.00,
+    "threshold": 400.00,
     "currency": "GBP",
     "selector": null
   }
@@ -72,32 +90,18 @@ has to stay on — and email you (via `notify.py`, shared by both scripts).
 - `name` — anything descriptive; used in the email subject and as the key
   in `state.json`.
 - `url` — the exact product page to check.
-- `threshold` — you get pinged when the price is at or below this.
+- `threshold` — you get emailed when the price is at or below this.
 - `currency` — just a display symbol/prefix for the alert message.
 - `selector` — optional. Leave as `null` first; the JSON-LD/meta-tag
   extraction handles most sites. If a site doesn't work, open the page,
   right-click the price → Inspect, find a CSS selector that targets it
   (e.g. `"span.price"` or `"#priceblock_ourprice"`), and set that here.
 
-## A note on the Wooting 60HE v2 specifically
-
-Wooting doesn't discount the 60HE v2 on their own site — pricing is fixed
-by configuration (case, layout, etc.), and they've said as much directly.
-So pointing this tracker at `wooting.io` itself won't ever fire. Worth
-tracking instead:
-
-- UK resellers who do run sales — Overclockers, Scan, Box.co.uk
-- Amazon UK/US listings, if Wooting sells through Amazon in your region
-- Wooting's own **Respawn/Outlet store** (refurbished units at reduced
-  prices) — different URL from the main product page
-
-Add whichever of those you actually find stocking it as separate entries
-in `products.json`; the threshold and alerting logic work the same way.
-
 ## Adding more products to the price tracker
 
-Just add more objects to the `products.json` array — laptops, anything.
-No code changes needed unless a site needs a custom `selector`.
+Add more objects to the `products.json` array for anything you want to
+watch at one specific URL. No code changes needed unless a site needs a
+custom `selector`.
 
 ---
 
@@ -126,8 +130,8 @@ to scan, each pointing at a hotukdeals page (e.g. a `/tag/laptop` or
   {
     "name": "Laptop for Dad",
     "source_url": "https://www.hotukdeals.com/tag/laptop",
-    "include_keywords": ["16gb", "i5", "i7", "ryzen 5", "ryzen 7"],
-    "exclude_keywords": [],
+    "include_keywords": ["16gb"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
     "max_price": 450,
     "min_discount_percent": 25,
     "currency": "£"
@@ -135,11 +139,15 @@ to scan, each pointing at a hotukdeals page (e.g. a `/tag/laptop` or
 ]
 ```
 
-The default entry mirrors the spec you'd already scoped for your dad
-(16GB RAM, decent CPU, ~£350–450) — adjust `max_price` and the keyword
-lists as needed. Since Apple doesn't discount much, `MacBook`/`Chromebook`
-aren't excluded by default in case a genuine bargain shows up, but add
-them to `exclude_keywords` if you want laptops only from that spec range.
+`include_keywords` works as **AND across categories, OR within one
+category's list** — right now there's only one required keyword
+(`16gb`), so a deal must mention "16GB" somewhere in its title to match
+at all. `exclude_keywords` is an instant reject: any of those words
+anywhere in the title (case-insensitive) drops the listing, which is
+how refurbished/preowned/renewed units get filtered out even if they
+otherwise fit the RAM and price criteria. Add or remove words from
+either list as your criteria change — for example, add `"macbook"` or
+`"chromebook"` to `exclude_keywords` if you want Windows laptops only.
 
 ### Using it for other items
 

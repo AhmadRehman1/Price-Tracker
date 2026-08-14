@@ -2,8 +2,8 @@
   {
     "name": "Laptop for Dad",
     "source_url": "https://www.hotukdeals.com/tag/laptop",
-    "include_keywords": ["16gb", "i5", "i7", "ryzen 5", "ryzen 7", "ultra 5", "ultra 7"],
-    "exclude_keywords": [],
+    "include_keywords": ["16gb"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
     "max_price": 450,
     "min_discount_percent": 25,
     "currency": "£"
