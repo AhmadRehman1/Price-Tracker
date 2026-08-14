@@ -215,7 +215,14 @@ def process_category(category, state, all_gems):
         print("  No new gems this run.")
 
 
-FONT_STACK = "'Manrope',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+# No externally-loaded webfont: an HTML email fetching a remote resource
+# (Google Fonts, tracking pixels, anything) is a well-known spam signal, and
+# it's what got the redesigned digest flagged as spam on its first real send
+# (the old plain-text version, with no external resources, always landed in
+# the inbox). This stack uses each platform's native UI font instead — San
+# Francisco on Apple, Segoe UI on Windows — which still reads as deliberate
+# and modern without any external request.
+FONT_STACK = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
 
 # Light-mode palette. Kept as module constants (not CSS variables — email
 # clients strip <style> blocks and don't support var(), so every color has
@@ -355,7 +362,6 @@ def _render_html_digest(by_category, total, timestamp, top_gem):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Hidden gem deals</title>
-<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
 </head>
 <body style="margin:0;padding:0;background-color:{PAGE_BG};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:{PAGE_BG};padding:24px 0;">
