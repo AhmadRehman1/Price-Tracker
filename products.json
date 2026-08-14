@@ -1,0 +1,9 @@
+[
+  {
+    "name": "Wooting 60HE v2 (example - replace with a real retailer URL)",
+    "url": "https://www.overclockers.co.uk/wooting-60he-v2",
+    "threshold": 220.00,
+    "currency": "GBP",
+    "selector": null
+  }
+]

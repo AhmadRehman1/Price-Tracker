@@ -1,0 +1,176 @@
+# Price-Drop Tracker + Hidden-Gem Deal Finder
+
+Two tools, one repo:
+
+- **`check_prices.py`** — watches specific product URLs you name, pings
+  when the price drops to/below your threshold. Good for one exact item.
+- **`deal_finder.py`** — scans a whole listings page (e.g. hotukdeals'
+  laptop category) and flags anything that's either cheap outright *or*
+  steeply discounted, even if you've never seen that exact listing before.
+  Good for "find me something good" rather than tracking one URL.
+
+Both run free on GitHub Actions every 6 hours — no server, no laptop that
+has to stay on — and email you (via `notify.py`, shared by both scripts).
+
+## Price tracker: how it works
+
+- `products.json` — the list of things you're watching, one entry per product.
+- `check_prices.py` — fetches each page and pulls out the price using (in order):
+  1. a CSS `selector` you supply for that product, if you gave one
+  2. the page's schema.org JSON-LD data (`offers.price`) — this is what most
+     UK retailers (Amazon, Currys, Argos, Overclockers, Box, Scan, etc.) use,
+     so it works out of the box for most sites
+  3. common price meta tags (Shopify/OpenGraph style)
+- `state.json` — auto-generated, remembers the last price and last alert so
+  you don't get pinged repeatedly for the same drop.
+- `.github/workflows/price-check.yml` — runs the script every 6 hours for
+  free via GitHub Actions, and commits the updated state back to the repo.
+
+## Setup (10 minutes)
+
+1. **Get an app password for email.** Alerts are sent over plain SMTP, so
+   any provider works — Gmail is the easiest to set up:
+   - Turn on 2-Step Verification on the Google account you'll send from
+     (Google Account → Security → 2-Step Verification), if it isn't on already.
+   - Go to [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords),
+     create one (name it "price tracker"), and copy the 16-character password.
+   - Using a different provider (Outlook, iCloud, your own domain)? Same
+     idea — you need an SMTP host, port, and an app-specific password;
+     check that provider's "app passwords" or "SMTP" settings page.
+
+2. **Create a new GitHub repo** (private is fine) and push these files to it.
+
+3. **Add five secrets.** In the repo: Settings → Secrets and variables →
+   Actions → New repository secret, for each of:
+   - `SMTP_HOST` — `smtp.gmail.com` (for Gmail)
+   - `SMTP_PORT` — `587`
+   - `SMTP_USERNAME` — the email address you're sending from
+   - `SMTP_PASSWORD` — the app password from step 1 (not your normal password)
+   - `ALERT_EMAIL_TO` — the address you want alerts sent to (can be the same one)
+
+4. **Edit `products.json`** — add the real product URLs and your threshold
+   prices (see below).
+
+5. **Enable Actions** if prompted (Actions tab → "I understand, enable").
+   The workflow runs automatically every 6 hours, or you can trigger it
+   manually: Actions → Price Check → Run workflow.
+
+## Editing products.json
+
+```json
+[
+  {
+    "name": "Wooting 60HE v2 - Aluminium Black",
+    "url": "https://retailer-site.com/product-page",
+    "threshold": 220.00,
+    "currency": "GBP",
+    "selector": null
+  }
+]
+```
+
+- `name` — anything descriptive; used in the email subject and as the key
+  in `state.json`.
+- `url` — the exact product page to check.
+- `threshold` — you get pinged when the price is at or below this.
+- `currency` — just a display symbol/prefix for the alert message.
+- `selector` — optional. Leave as `null` first; the JSON-LD/meta-tag
+  extraction handles most sites. If a site doesn't work, open the page,
+  right-click the price → Inspect, find a CSS selector that targets it
+  (e.g. `"span.price"` or `"#priceblock_ourprice"`), and set that here.
+
+## A note on the Wooting 60HE v2 specifically
+
+Wooting doesn't discount the 60HE v2 on their own site — pricing is fixed
+by configuration (case, layout, etc.), and they've said as much directly.
+So pointing this tracker at `wooting.io` itself won't ever fire. Worth
+tracking instead:
+
+- UK resellers who do run sales — Overclockers, Scan, Box.co.uk
+- Amazon UK/US listings, if Wooting sells through Amazon in your region
+- Wooting's own **Respawn/Outlet store** (refurbished units at reduced
+  prices) — different URL from the main product page
+
+Add whichever of those you actually find stocking it as separate entries
+in `products.json`; the threshold and alerting logic work the same way.
+
+## Adding more products to the price tracker
+
+Just add more objects to the `products.json` array — laptops, anything.
+No code changes needed unless a site needs a custom `selector`.
+
+---
+
+## Deal finder: how it works
+
+`deal_finder.py` reads `watch_categories.json` — a list of "categories"
+to scan, each pointing at a hotukdeals page (e.g. a `/tag/laptop` or
+`/search?q=...` page). Every run, it:
+
+1. Fetches that page and finds every deal link on it (hotukdeals deal
+   URLs all look like `/deals/<slug>-<id>`, so this works even if their
+   page design changes).
+2. Filters titles against your `include_keywords` / `exclude_keywords`.
+3. Pulls the current price (and "was £X" original price, if shown) out
+   of the deal's title/description text.
+4. Flags it as a **gem** if it's cheap enough (`max_price`) OR discounted
+   enough (`min_discount_percent`) — either one qualifies, matching what
+   you asked for.
+5. Emails you for anything new, and remembers the URL so it won't
+   ping you again for the same listing.
+
+### watch_categories.json
+
+```json
+[
+  {
+    "name": "Laptop for Dad",
+    "source_url": "https://www.hotukdeals.com/tag/laptop",
+    "include_keywords": ["16gb", "i5", "i7", "ryzen 5", "ryzen 7"],
+    "exclude_keywords": [],
+    "max_price": 450,
+    "min_discount_percent": 25,
+    "currency": "£"
+  }
+]
+```
+
+The default entry mirrors the spec you'd already scoped for your dad
+(16GB RAM, decent CPU, ~£350–450) — adjust `max_price` and the keyword
+lists as needed. Since Apple doesn't discount much, `MacBook`/`Chromebook`
+aren't excluded by default in case a genuine bargain shows up, but add
+them to `exclude_keywords` if you want laptops only from that spec range.
+
+### Using it for other items
+
+Add another object to the array with a different `source_url`. hotukdeals
+has a `/tag/<category>` page for most product types (e.g.
+`/tag/keyboards`, `/tag/headphones`), and `/search?q=<term>` works the
+same way for anything without a dedicated tag — both use the same link
+pattern the scanner looks for, so no code changes are needed.
+
+### A note on accuracy
+
+This reads titles/descriptions written by hotukdeals community members,
+not structured retailer data — so price extraction is regex-based and
+occasionally a listing will be skipped or misread (e.g. bundle deals
+with multiple prices). It errs toward under-alerting rather than
+spamming: if it can't confidently find a price, it just won't flag that
+listing. Always click through and check the actual retailer price
+before buying.
+
+## Troubleshooting
+
+- **No price found for a site**: check the Actions log for that run, or run
+  `python check_prices.py` locally — it prints per-product diagnostics.
+  Most likely fix is supplying a `selector`.
+- **Blocked/CAPTCHA'd**: some sites (especially Amazon on repeated automated
+  hits) may occasionally block the scraper. If a product errors out, it's
+  skipped for that run and retried next time — it won't crash the others.
+- **Too many/few alerts**: adjust the cron schedule in
+  `.github/workflows/price-check.yml` (e.g. `0 */12 * * *` for twice daily).
+- **No email arriving**: check the Actions log — `notify.py` prints exactly
+  which secret is missing if the SMTP login fails, and it never crashes the
+  run (a failed email just gets logged, other products/deals still process).
+  Double check you used an **app password**, not your normal account
+  password — most providers reject plain passwords for SMTP.
