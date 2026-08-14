@@ -215,7 +215,24 @@ def process_category(category, state, all_gems):
         print("  No new gems this run.")
 
 
-FONT_STACK = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+FONT_STACK = "'Manrope',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+
+# Light-mode palette. Kept as module constants (not CSS variables — email
+# clients strip <style> blocks and don't support var(), so every color has
+# to be a literal inlined on the element).
+PAGE_BG = "#eef0f6"
+CARD_BG = "#ffffff"
+HEADER_BG = "#131a3a"
+HEADER_ACCENT = "#f5b642"
+ACCENT = "#4f46e5"
+TEXT_PRIMARY = "#0f172a"
+TEXT_SECONDARY = "#64748b"
+TEXT_MUTED = "#94a3b8"
+BORDER = "#e2e8f0"
+DISCOUNT_BG = "#dcfce7"
+DISCOUNT_TEXT = "#166534"
+HERO_BG = "#fffbeb"
+HERO_BORDER = "#f5b642"
 
 
 def _render_text_digest(by_category, total, timestamp):
@@ -247,49 +264,83 @@ def _render_text_digest(by_category, total, timestamp):
     return "\n".join(lines).strip()
 
 
+def _price_block_html(gem):
+    if gem["discount_pct"] is not None:
+        return f"""
+          <td style="font-size:24px;font-weight:800;color:{TEXT_PRIMARY};padding-right:9px;letter-spacing:-0.02em;">{html.escape(gem['price_str'])}</td>
+          <td style="font-size:14px;color:{TEXT_MUTED};text-decoration:line-through;padding-right:9px;">{html.escape(gem['original_price_str'])}</td>
+          <td><span style="display:inline-block;background-color:{DISCOUNT_BG};color:{DISCOUNT_TEXT};font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px;white-space:nowrap;letter-spacing:0.01em;">{gem['discount_pct']}% OFF</span></td>
+        """
+    return f'<td style="font-size:24px;font-weight:800;color:{TEXT_PRIMARY};letter-spacing:-0.02em;">{html.escape(gem["price_str"])}</td>'
+
+
+def _cta_button_html(url, label="View deal"):
+    return f"""
+      <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:16px;"><tr>
+        <td style="border-radius:999px;background-color:{ACCENT};box-shadow:0 2px 6px rgba(79,70,229,0.28);">
+          <a href="{html.escape(url)}" style="display:inline-block;padding:11px 22px;font-size:13px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:999px;font-family:{FONT_STACK};letter-spacing:0.01em;">{label} &rarr;</a>
+        </td>
+      </tr></table>
+    """
+
+
 def _gem_card_html(gem):
     title = html.escape(gem["title"])
-    url = html.escape(gem["url"])
     reasons = html.escape("; ".join(gem["reasons"]))
-
-    if gem["discount_pct"] is not None:
-        price_row = f"""
-          <td style="font-size:22px;font-weight:800;color:#111827;padding-right:8px;">{html.escape(gem['price_str'])}</td>
-          <td style="font-size:14px;color:#9ca3af;text-decoration:line-through;padding-right:8px;">{html.escape(gem['original_price_str'])}</td>
-          <td><span style="background-color:#dcfce7;color:#166534;font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;white-space:nowrap;">{gem['discount_pct']}% OFF</span></td>
-        """
-    else:
-        price_row = f'<td style="font-size:22px;font-weight:800;color:#111827;">{html.escape(gem["price_str"])}</td>'
 
     return f"""
     <tr><td style="padding:0 32px 16px 32px;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:10px;">
-        <tr><td style="padding:18px 20px;">
-          <div style="font-size:15px;font-weight:600;color:#111827;line-height:1.4;font-family:{FONT_STACK};">{title}</div>
-          <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:10px;"><tr>{price_row}</tr></table>
-          <div style="font-size:12px;color:#6b7280;margin-top:8px;font-family:{FONT_STACK};">{reasons}</div>
-          <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:14px;"><tr>
-            <td style="border-radius:6px;background-color:#2563eb;">
-              <a href="{url}" style="display:inline-block;padding:10px 18px;font-size:13px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:6px;font-family:{FONT_STACK};">View deal &rarr;</a>
-            </td>
-          </tr></table>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid {BORDER};border-radius:12px;box-shadow:0 1px 3px rgba(15,23,42,0.06);">
+        <tr><td style="padding:20px 22px;">
+          <div style="font-size:15px;font-weight:600;color:{TEXT_PRIMARY};line-height:1.45;font-family:{FONT_STACK};">{title}</div>
+          <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>{_price_block_html(gem)}</tr></table>
+          <div style="font-size:12px;color:{TEXT_SECONDARY};margin-top:9px;font-family:{FONT_STACK};">{reasons}</div>
+          {_cta_button_html(gem['url'])}
         </td></tr>
       </table>
     </td></tr>
     """
 
 
-def _render_html_digest(by_category, total, timestamp):
+def _hero_html(top_gem):
+    """Featured card for the single best discount of the run — skipped
+    entirely if nothing this run actually has a known discount."""
+    if top_gem is None:
+        return ""
+    title = html.escape(top_gem["title"])
+    category = html.escape(top_gem["category"])
+    reasons = html.escape("; ".join(top_gem["reasons"]))
+    return f"""
+    <tr><td style="padding:28px 32px 4px 32px;">
+      <span style="display:inline-block;background-color:{HERO_BG};color:#92660a;font-size:11px;font-weight:800;padding:5px 12px;border-radius:999px;letter-spacing:0.04em;text-transform:uppercase;font-family:{FONT_STACK};">&#9733; Best deal this run</span>
+    </td></tr>
+    <tr><td style="padding:12px 32px 0 32px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:{HERO_BG};border:1px solid {HERO_BORDER};border-radius:14px;">
+        <tr><td style="padding:22px 24px;">
+          <div style="font-size:11px;font-weight:700;color:#92660a;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;font-family:{FONT_STACK};">{category}</div>
+          <div style="font-size:17px;font-weight:700;color:{TEXT_PRIMARY};line-height:1.4;font-family:{FONT_STACK};">{title}</div>
+          <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>{_price_block_html(top_gem)}</tr></table>
+          <div style="font-size:12px;color:#7c5a0a;margin-top:9px;font-family:{FONT_STACK};">{reasons}</div>
+          {_cta_button_html(top_gem['url'], label="Grab this deal")}
+        </td></tr>
+      </table>
+    </td></tr>
+    """
+
+
+def _render_html_digest(by_category, total, timestamp, top_gem):
     """Card-based HTML digest, table-layout + inline styles throughout since
     that's what actually renders consistently across Gmail/Outlook/Apple Mail."""
     category_count = len(by_category)
     sections = []
     for category_name, gems in by_category.items():
         sections.append(f"""
-        <tr><td style="padding:24px 32px 12px 32px;">
-          <div style="font-size:13px;font-weight:700;color:#111827;text-transform:uppercase;letter-spacing:0.06em;border-bottom:2px solid #e5e7eb;padding-bottom:10px;font-family:{FONT_STACK};">
-            {html.escape(category_name)} &middot; {len(gems)} deal{'s' if len(gems) != 1 else ''}
-          </div>
+        <tr><td style="padding:26px 32px 12px 32px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+            <td style="font-size:16px;font-weight:700;color:{TEXT_PRIMARY};font-family:{FONT_STACK};">{html.escape(category_name)}</td>
+            <td align="right"><span style="display:inline-block;background-color:{PAGE_BG};color:{TEXT_SECONDARY};font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;font-family:{FONT_STACK};">{len(gems)} deal{'s' if len(gems) != 1 else ''}</span></td>
+          </tr></table>
+          <div style="border-bottom:1px solid {BORDER};margin-top:10px;"></div>
         </td></tr>
         """)
         for gem in gems:
@@ -304,20 +355,22 @@ def _render_html_digest(by_category, total, timestamp):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Hidden gem deals</title>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
 </head>
-<body style="margin:0;padding:0;background-color:#f4f4f7;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f7;padding:24px 0;">
+<body style="margin:0;padding:0;background-color:{PAGE_BG};">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:{PAGE_BG};padding:24px 0;">
 <tr><td align="center">
-<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background-color:#ffffff;border-radius:12px;overflow:hidden;">
-<tr><td style="background-color:#111827;padding:28px 32px;">
-  <div style="color:#ffffff;font-size:20px;font-weight:700;font-family:{FONT_STACK};">Hidden Gem Deals</div>
-  <div style="color:#9ca3af;font-size:13px;margin-top:6px;font-family:{FONT_STACK};">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background-color:{CARD_BG};border-radius:16px;overflow:hidden;box-shadow:0 4px 16px rgba(15,23,42,0.08);">
+<tr><td style="background-color:{HEADER_BG};padding:30px 32px 24px 32px;border-bottom:3px solid {HEADER_ACCENT};">
+  <div style="color:#ffffff;font-size:21px;font-weight:800;font-family:{FONT_STACK};letter-spacing:-0.01em;">&#9670;&nbsp; Hidden Gem Deals</div>
+  <div style="color:#a7adc7;font-size:13px;margin-top:7px;font-family:{FONT_STACK};">
     {total} deal{'s' if total != 1 else ''} found across {category_count} categor{'y' if category_count == 1 else 'ies'} &middot; {timestamp}
   </div>
 </td></tr>
+{_hero_html(top_gem)}
 {body}
-<tr><td style="padding:20px 32px 26px 32px;background-color:#f9fafb;border-top:1px solid #e5e7eb;">
-  <div style="font-size:11px;color:#9ca3af;line-height:1.6;font-family:{FONT_STACK};">
+<tr><td style="padding:22px 32px 28px 32px;background-color:{PAGE_BG};border-top:1px solid {BORDER};">
+  <div style="font-size:11px;color:{TEXT_MUTED};line-height:1.6;font-family:{FONT_STACK};">
     Prices are parsed from hotukdeals listings and may be inaccurate — always confirm on the retailer's page before buying.<br>
     Sent automatically by deal_finder.py every 6 hours.
   </div>
@@ -343,6 +396,12 @@ def send_digest_email(all_gems):
     for gems in by_category.values():
         gems.sort(key=lambda g: (g["discount_pct"] is None, -(g["discount_pct"] or 0)))
 
+    top_gem = max(
+        (g for g in all_gems if g["discount_pct"] is not None),
+        key=lambda g: g["discount_pct"],
+        default=None,
+    )
+
     total = len(all_gems)
     timestamp = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
     subject = (
@@ -351,7 +410,7 @@ def send_digest_email(all_gems):
     )
 
     text_body = _render_text_digest(by_category, total, timestamp)
-    html_body = _render_html_digest(by_category, total, timestamp)
+    html_body = _render_html_digest(by_category, total, timestamp, top_gem)
     send_email(subject, text_body, html_body=html_body)
 
 
