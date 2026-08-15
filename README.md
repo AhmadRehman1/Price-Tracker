@@ -1,46 +1,31 @@
-# Price-Drop Tracker + Hidden-Gem Deal Finder
+# Hidden-Gem Deal Finder
 
-Two tools, one repo:
+`deal_finder.py` scans hotukdeals listings pages (e.g. the laptop or iPad
+category) and flags anything that's either cheap outright *or* steeply
+discounted, even if you've never seen that exact listing before. Good for
+"find me something good" browsing rather than tracking one specific URL.
 
-- **`check_prices.py`** — watches specific product URLs you name, pings
-  when the price drops to/below your threshold. Good for one exact item.
-- **`deal_finder.py`** — scans a whole listings page (e.g. hotukdeals'
-  laptop category) and flags anything that's either cheap outright *or*
-  steeply discounted, even if you've never seen that exact listing before.
-  Good for "find me something good" rather than tracking one URL.
+Runs free on GitHub Actions twice a day (6am and 6pm UTC) — no server, no
+laptop that has to stay on — and emails you via `notify.py`.
 
-Both run free on GitHub Actions twice a day (6am and 6pm UTC) — no
-server, no laptop that has to stay on — and email you (via `notify.py`,
-shared by both scripts).
+> Earlier versions of this repo also had `check_prices.py`, a single-product
+> URL watcher. It was never used (`products.json` stayed empty the whole
+> time) and got deleted rather than left as dead code a future change might
+> trip over. If you want that back — watching one exact product page and
+> its price — say so and it's a small, self-contained script to re-add.
 
 ## Public or private repo?
 
 Private is the better default here. Nothing in the code is secret (your
 5 SMTP credentials live in encrypted GitHub Secrets either way, never in
-the code itself), but `products.json` and `watch_categories.json` reveal
-things like your budget and what you're shopping for — not sensitive,
-but no reason to make it public either. GitHub Actions works exactly
-the same on a private repo, and the free tier gives 2,000 Actions
-minutes/month — this workflow uses a couple of minutes per run, twice a
-day, so nowhere close to that limit.
+the code itself), but `watch_categories.json` reveals things like your
+budget and what you're shopping for — not sensitive, but no reason to make
+it public either. GitHub Actions works exactly the same on a private repo,
+and the free tier gives 2,000 Actions minutes/month — this workflow uses a
+couple of minutes per run, twice a day, so nowhere close to that limit.
 
 To switch: repo page → **Settings** → scroll to the **Danger Zone** at
 the bottom → **Change visibility** → **Make private**.
-
-## Price tracker: how it works
-
-- `products.json` — the list of things you're watching, one entry per product.
-- `check_prices.py` — fetches each page and pulls out the price using (in order):
-  1. a CSS `selector` you supply for that product, if you gave one
-  2. the page's schema.org JSON-LD data (`offers.price`) — this is what most
-     UK retailers (Amazon, Currys, Argos, Overclockers, Box, Scan, etc.) use,
-     so it works out of the box for most sites
-  3. common price meta tags (Shopify/OpenGraph style)
-- `state.json` — auto-generated, remembers the last price and last alert so
-  you don't get pinged repeatedly for the same drop.
-- `.github/workflows/price-check.yml` — runs the script twice a day (6am
-  and 6pm UTC) for free via GitHub Actions, and commits the updated
-  state back to the repo.
 
 ## Setup (10 minutes)
 
@@ -49,7 +34,7 @@ the bottom → **Change visibility** → **Make private**.
    - Turn on 2-Step Verification on the Google account you'll send from
      (Google Account → Security → 2-Step Verification), if it isn't on already.
    - Go to [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords),
-     create one (name it "price tracker"), and copy the 16-character password.
+     create one (name it "deal finder"), and copy the 16-character password.
    - Using a different provider (Outlook, iCloud, your own domain)? Same
      idea — you need an SMTP host, port, and an app-specific password;
      check that provider's "app passwords" or "SMTP" settings page.
@@ -64,50 +49,15 @@ the bottom → **Change visibility** → **Make private**.
    - `SMTP_PASSWORD` — the app password from step 1 (not your normal password)
    - `ALERT_EMAIL_TO` — the address you want alerts sent to (can be the same one)
 
-4. **Edit `products.json`** — add the real product URLs and your threshold
-   prices (see below).
+4. **Check `watch_categories.json`** — it ships with a starting set of
+   categories (see below); edit thresholds or add your own before or after
+   the first run.
 
 5. **Enable Actions** if prompted (Actions tab → "I understand, enable").
-   The workflow runs automatically twice a day (6am/6pm UTC), or you can trigger it
-   manually: Actions → Price Check → Run workflow.
+   The workflow runs automatically twice a day (6am/6pm UTC), or you can
+   trigger it manually: Actions → Price Check → Run workflow.
 
-## Editing products.json
-
-`products.json` is currently empty (`[]`) — it's for watching one exact
-product URL you name yourself, e.g. if a specific laptop listing catches
-your eye and you want to track it falling further. To add one:
-
-```json
-[
-  {
-    "name": "Descriptive name",
-    "url": "https://retailer-site.com/product-page",
-    "threshold": 400.00,
-    "currency": "GBP",
-    "selector": null
-  }
-]
-```
-
-- `name` — anything descriptive; used in the email subject and as the key
-  in `state.json`.
-- `url` — the exact product page to check.
-- `threshold` — you get emailed when the price is at or below this.
-- `currency` — just a display symbol/prefix for the alert message.
-- `selector` — optional. Leave as `null` first; the JSON-LD/meta-tag
-  extraction handles most sites. If a site doesn't work, open the page,
-  right-click the price → Inspect, find a CSS selector that targets it
-  (e.g. `"span.price"` or `"#priceblock_ourprice"`), and set that here.
-
-## Adding more products to the price tracker
-
-Add more objects to the `products.json` array for anything you want to
-watch at one specific URL. No code changes needed unless a site needs a
-custom `selector`.
-
----
-
-## Deal finder: how it works
+## How it works
 
 `deal_finder.py` reads `watch_categories.json` — a list of "categories"
 to scan, each pointing at a hotukdeals page (e.g. a `/tag/laptop` or
@@ -135,10 +85,8 @@ The digest is sent as a styled HTML email (deal "cards" with title,
 retailer name, price, was-price/discount badge, and a "View at
 <retailer>" button, grouped and sorted best-discount-first within each
 category) with a plain-text fallback part for clients that don't render
-HTML. Built in `deal_finder.py`'s `_render_html_digest`/
-`_render_text_digest`; `notify.py` just sends whatever
-subject/body/html_body it's given, so `check_prices.py`'s single-product
-alerts are unaffected and stay plain text.
+HTML. Built in `_render_html_digest`/`_render_text_digest`; `notify.py`
+just sends whatever subject/body/html_body it's given.
 
 ### Three kinds of email, so silence never has to be interpreted
 
@@ -168,7 +116,7 @@ for it.
 
 `process_category()` reports its own health each run: did the fetch
 succeed, and how many raw listing links did it find *before* any
-keyword/price filtering (all four categories normally return 10–30).
+keyword/price filtering (all five categories normally return 10–30).
 `check_scanner_health()` compares that against `LISTING_COUNT_FLOOR`
 (3) and fires the `health check failed` email — with the raw
 diagnostic (URL, HTTP error or listing count) so it can be pasted
@@ -181,6 +129,12 @@ against this project (`council-report-2026-08-14.html` /
 over just scanning more categories — more coverage on a pipeline that
 couldn't yet detect its own failure would only have added more surface
 to the exact risk it hadn't addressed.
+
+A follow-up council session (`council-report-2026-08-15.html` /
+`council-transcript-2026-08-15.md`) checked whether that verdict — and
+the rest of it — actually got followed through on. It hadn't, fully:
+this file's `check_prices.py` deletion is a direct result of that
+session's top action item.
 
 ### Retailer links
 
@@ -395,11 +349,8 @@ before buying.
 
 ## Troubleshooting
 
-- **No price found for a site**: check the Actions log for that run, or run
-  `python check_prices.py` locally — it prints per-product diagnostics.
-  Most likely fix is supplying a `selector`.
 - **Blocked/CAPTCHA'd**: some sites (especially Amazon on repeated automated
-  hits) may occasionally block the scraper. If a product errors out, it's
+  hits) may occasionally block the scraper. If a category errors out, it's
   skipped for that run and retried next time — it won't crash the others.
 - **Too many/few alerts**: adjust the cron schedule in
   `.github/workflows/price-check.yml` — currently `0 6,18 * * *` (6am/6pm
@@ -411,6 +362,6 @@ before buying.
   underlying connection/login error), not just buried in the step log.
   Both connection failures (bad host, DNS, timeout) and SMTP-level failures
   (bad login, rejected send) are caught — neither crashes the run, so other
-  products/categories still get checked either way. Double check you used
+  categories still get checked either way. Double check you used
   an **app password**, not your normal account password — most providers
   reject plain passwords for SMTP.

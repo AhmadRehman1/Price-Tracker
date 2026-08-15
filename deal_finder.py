@@ -2,11 +2,10 @@
 """
 Hidden-gem deal finder.
 
-Unlike check_prices.py (which watches ONE fixed product URL), this scans a
-whole listings page — e.g. a hotukdeals category/tag page — and flags any
-deal that matches your criteria: either cheap enough outright, or discounted
-enough off its original price. Good for "find me a laptop for my dad" style
-browsing rather than tracking one specific item.
+Scans a whole listings page — e.g. a hotukdeals category/tag page — and
+flags any deal that matches your criteria: either cheap enough outright,
+or discounted enough off its original price. Good for "find me a laptop
+for my dad" style browsing rather than tracking one specific item.
 
 Works with any hotukdeals /tag/<category> or /search?q=<term> page, since
 those all share the same URL and layout conventions. To watch something
