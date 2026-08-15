@@ -39,7 +39,7 @@
     "name": "Kitchenware",
     "source_url": "https://www.hotukdeals.com/tag/kitchen-appliances",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ice cream"],
     "max_price": 50,
     "min_discount_percent": 30,
     "currency": "£"

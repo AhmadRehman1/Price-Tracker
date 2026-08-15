@@ -267,7 +267,7 @@ accuracy of the price shown in the email.
     "name": "Kitchenware",
     "source_url": "https://www.hotukdeals.com/tag/kitchen-appliances",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ice cream"],
     "max_price": 50,
     "min_discount_percent": 30,
     "currency": "£"
@@ -360,7 +360,8 @@ leans on `min_discount_percent` (30%) as the primary signal instead —
 a real percentage off means roughly the same thing regardless of
 whether the item's a £20 kettle or a £250 coffee machine.
 `max_price` (£50) is a secondary "cheap enough outright" catch for
-small appliances, not the main filter.
+small appliances, not the main filter. `"ice cream"` is excluded —
+already own a Ninja Creami, no need for another ice cream maker.
 
 ### Using it for other items
 
