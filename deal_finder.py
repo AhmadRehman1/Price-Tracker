@@ -515,15 +515,51 @@ def send_digest_email(all_gems):
     send_email(subject, text_body, html_body=html_body)
 
 
+def _health_problems(health):
+    return [
+        h for h in health
+        if h is not None and (not h["fetch_ok"] or h["listings_found"] < LISTING_COUNT_FLOOR)
+    ]
+
+
+def send_status_ping(health):
+    """Fires only on runs where the digest didn't — i.e. nothing new was
+    found — and only when nothing's actually broken (a broken run gets the
+    health-check email instead, which already covers this ground with the
+    real diagnostic; sending both would be redundant and part of this one
+    would be misleadingly upbeat). Without this at all, a genuinely quiet
+    morning and a silently broken scraper looked the same from the inbox:
+    no email either way. This makes "ran fine, nothing new" visible too, so
+    silence never has to be interpreted rather than confirmed."""
+    if _health_problems(health):
+        print("Skipping status ping — health check email covers this run instead.")
+        return
+
+    timestamp = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+    lines = [f"Ran fine, nothing new to flag — {timestamp}.", ""]
+    total_listings = 0
+    for h in health:
+        if h is None:
+            continue
+        if h["fetch_ok"]:
+            lines.append(f"- {h['name']}: checked {h['listings_found']} listing(s), nothing matched")
+            total_listings += h["listings_found"]
+        else:
+            lines.append(f"- {h['name']}: fetch failed, see the health-check email for detail")
+    lines += [
+        "",
+        f"{total_listings} listing(s) checked across {len(health)} categor{'y' if len(health) == 1 else 'ies'} "
+        f"this run — none were new and cheap/discounted enough to count as a gem.",
+    ]
+    send_email("Deal finder: no new gems this run", "\n".join(lines))
+
+
 def check_scanner_health(health):
     """A quiet week (zero *gems*) and a broken scraper (zero *listings* found
     at all) look identical from the digest alone — this is the difference.
     Sent as a separate, distinctly-subjected email from the regular digest,
     so it's never missed or confused with "nothing new today"."""
-    problems = [
-        h for h in health
-        if h is not None and (not h["fetch_ok"] or h["listings_found"] < LISTING_COUNT_FLOOR)
-    ]
+    problems = _health_problems(health)
     if not problems:
         return
 
@@ -569,7 +605,8 @@ def main():
     if all_gems:
         send_digest_email(all_gems)
     else:
-        print("No new gems across any category this run — no email sent.")
+        print("No new gems across any category this run.")
+        send_status_ping(health)
 
     check_scanner_health(health)
 

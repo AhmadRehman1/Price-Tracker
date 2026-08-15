@@ -140,6 +140,48 @@ HTML. Built in `deal_finder.py`'s `_render_html_digest`/
 subject/body/html_body it's given, so `check_prices.py`'s single-product
 alerts are unaffected and stay plain text.
 
+### Three kinds of email, so silence never has to be interpreted
+
+Every run sends exactly one of these, never more than one:
+
+1. **Digest** — the styled HTML one above, whenever there's at least one
+   new gem.
+2. **`Deal finder: no new gems this run`** — a short plain-text status
+   ping, sent instead of the digest when nothing new qualified. Lists
+   each category and how many listings it checked. This exists because
+   a genuinely quiet run and a silently broken scraper used to look
+   identical from the inbox: no email either way. Now "ran fine, found
+   nothing" is visible too, not just assumed.
+3. **`Deal finder health check failed`** — sent instead of #2 when
+   something's actually wrong (see below), so you're not told "ran
+   fine" on a run that didn't.
+
+### Health checks — catching a break that doesn't crash
+
+The scariest failure mode for something "fully unattended" isn't a
+crash (GitHub Actions already surfaces that as a failed run) — it's
+hotukdeals quietly changing its page markup, or GitHub's IP range
+getting rate-limited. Either one makes the scraper find zero or
+near-zero listings without ever raising an exception, which reads
+identically to "quiet day, nothing new" unless something is watching
+for it.
+
+`process_category()` reports its own health each run: did the fetch
+succeed, and how many raw listing links did it find *before* any
+keyword/price filtering (all four categories normally return 10–30).
+`check_scanner_health()` compares that against `LISTING_COUNT_FLOOR`
+(3) and fires the `health check failed` email — with the raw
+diagnostic (URL, HTTP error or listing count) so it can be pasted
+straight to an AI assistant — if a category's fetch failed outright, or
+it succeeded but returned suspiciously few listings.
+
+This was the top recommendation from a 5-advisor LLM council run
+against this project (`council-report-2026-08-14.html` /
+`council-transcript-2026-08-14.md`), picked unanimously by peer review
+over just scanning more categories — more coverage on a pipeline that
+couldn't yet detect its own failure would only have added more surface
+to the exact risk it hadn't addressed.
+
 ### Retailer links
 
 hotukdeals' own "Get deal" button has no static link in the page HTML —
