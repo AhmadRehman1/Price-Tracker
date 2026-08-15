@@ -262,6 +262,15 @@ accuracy of the price shown in the email.
     "max_price": 500,
     "min_discount_percent": 101,
     "currency": "£"
+  },
+  {
+    "name": "Kitchenware",
+    "source_url": "https://www.hotukdeals.com/tag/kitchen-appliances",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
+    "max_price": 50,
+    "min_discount_percent": 30,
+    "currency": "£"
   }
 ]
 ```
@@ -340,6 +349,18 @@ accuracy" below — always click through before buying.
 Adjust the `max_price`/`min_discount_percent` pairs any time Apple's
 pricing shifts again, or if you decide you only care about one tier —
 just delete the other category's object from the array.
+
+### Kitchenware
+
+`/tag/kitchen-appliances` is a genuinely broad category — coffee
+machines, air fryers, cookware sets, kettles, toasters, pizza ovens —
+spanning maybe £15 to £400+, which rules out a single sensible price
+ceiling the way the laptop/iPad categories use one. This category
+leans on `min_discount_percent` (30%) as the primary signal instead —
+a real percentage off means roughly the same thing regardless of
+whether the item's a £20 kettle or a £250 coffee machine.
+`max_price` (£50) is a secondary "cheap enough outright" catch for
+small appliances, not the main filter.
 
 ### Using it for other items
 
