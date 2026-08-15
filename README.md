@@ -267,7 +267,7 @@ accuracy of the price shown in the email.
     "name": "Kitchenware",
     "source_url": "https://www.hotukdeals.com/tag/kitchen-appliances",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ice cream"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ice cream", "cleaner", "cleaning", "descaler", "replacement", "spare part", "spare parts"],
     "max_price": 50,
     "min_discount_percent": 30,
     "currency": "£"
@@ -362,6 +362,18 @@ whether the item's a £20 kettle or a £250 coffee machine.
 `max_price` (£50) is a secondary "cheap enough outright" catch for
 small appliances, not the main filter. `"ice cream"` is excluded —
 already own a Ninja Creami, no need for another ice cream maker.
+
+The £50 "cheap outright" rule has a real failure mode worth knowing
+about: with no `include_keywords` requiring the listing to actually
+*be* an appliance, a genuinely cheap non-appliance — a cleaning spray,
+a descaler, a replacement part — clears that price bar trivially and
+gets flagged as a "gem" even though it's not one. Caught live: an
+"Elbow Grease Air Fryer Cleaner Spray" at £1.27 got flagged this way
+on the first real run. `"cleaner"`, `"cleaning"`, `"descaler"`,
+`"replacement"`, and `"spare part(s)"` are now excluded for this
+reason — not an exhaustive list, just what's been seen in practice so
+far. If another category of accessory/consumable slips through,
+add it here the same way.
 
 ### Using it for other items
 
