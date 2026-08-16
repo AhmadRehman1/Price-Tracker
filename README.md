@@ -1,12 +1,15 @@
 # Hidden-Gem Deal Finder
 
 `deal_finder.py` scans hotukdeals listings pages (e.g. the laptop or iPad
-category) and flags anything that's either cheap outright *or* steeply
-discounted, even if you've never seen that exact listing before. Good for
-"find me something good" browsing rather than tracking one specific URL.
+category) and flags anything that's cheap outright, steeply discounted,
+*or* already validated as genuinely good by the hotukdeals community
+(its "temperature" heat score) — even if you've never seen that exact
+listing before. Good for "find me something good" browsing rather than
+tracking one specific URL.
 
-Runs free on GitHub Actions twice a day (6am and 6pm UTC) — no server, no
-laptop that has to stay on — and emails you via `notify.py`.
+Runs free on GitHub Actions every 4 hours, UK time (00:00, 04:00, 08:00,
+12:00, 16:00, 20:00) — no server, no laptop that has to stay on — and
+emails you via `notify.py`.
 
 > Earlier versions of this repo also had `check_prices.py`, a single-product
 > URL watcher. It was never used (`products.json` stayed empty the whole
@@ -21,8 +24,10 @@ Private is the better default here. Nothing in the code is secret (your
 the code itself), but `watch_categories.json` reveals things like your
 budget and what you're shopping for — not sensitive, but no reason to make
 it public either. GitHub Actions works exactly the same on a private repo,
-and the free tier gives 2,000 Actions minutes/month — this workflow uses a
-couple of minutes per run, twice a day, so nowhere close to that limit.
+and the free tier gives 2,000 Actions minutes/month — this workflow uses
+well under a minute of real work per run, 6 times a day (plus 6 near-instant
+skipped stub runs the DST-safe schedule fires and immediately exits), so
+nowhere close to that limit.
 
 To switch: repo page → **Settings** → scroll to the **Danger Zone** at
 the bottom → **Change visibility** → **Make private**.
@@ -54,7 +59,7 @@ the bottom → **Change visibility** → **Make private**.
    the first run.
 
 5. **Enable Actions** if prompted (Actions tab → "I understand, enable").
-   The workflow runs automatically twice a day (6am/6pm UTC), or you can
+   The workflow runs automatically every 4 hours, UK time, or you can
    trigger it manually: Actions → Price Check → Run workflow.
 
 ## How it works
@@ -68,10 +73,11 @@ to scan, each pointing at a hotukdeals page (e.g. a `/tag/laptop` or
    page design changes).
 2. Filters titles against your `include_keywords` / `exclude_keywords`.
 3. Pulls the current price (and "was £X" original price, if shown) out
-   of the deal's title/description text.
-4. Flags it as a **gem** if it's cheap enough (`max_price`) OR discounted
-   enough (`min_discount_percent`) — either one qualifies, matching what
-   you asked for.
+   of the deal's title/description text, plus its community "temperature"
+   (heat score) if shown — see "Community-hot deals" below.
+4. Flags it as a **gem** if it's cheap enough (`max_price`), discounted
+   enough (`min_discount_percent`), **or** hot enough with the community
+   (`min_temperature`) — any one qualifies, matching what you asked for.
 5. For each gem, resolves the real retailer link (see below) so the
    email points at the actual product page, not just the hotukdeals
    discussion thread.
@@ -82,11 +88,57 @@ to scan, each pointing at a hotukdeals page (e.g. a `/tag/laptop` or
    appear in a future digest.
 
 The digest is sent as a styled HTML email (deal "cards" with title,
-retailer name, price, was-price/discount badge, and a "View at
-<retailer>" button, grouped and sorted best-discount-first within each
-category) with a plain-text fallback part for clients that don't render
-HTML. Built in `_render_html_digest`/`_render_text_digest`; `notify.py`
-just sends whatever subject/body/html_body it's given.
+retailer name, price, was-price/discount badge, heat badge when known,
+and a "View at <retailer>" button, grouped and sorted best-discount-first
+— highest community temperature as the tiebreak — within each category)
+with a plain-text fallback part for clients that don't render HTML. Built
+in `_render_html_digest`/`_render_text_digest`; `notify.py` just sends
+whatever subject/body/html_body it's given.
+
+### Community-hot deals
+
+Every gem-qualifying rule up to this point (`max_price`,
+`min_discount_percent`) needs a price threshold tuned in advance for
+that specific category — which is exactly why watching something new
+means adding a whole new category and calibrating it, rather than the
+tool just knowing a good deal when it sees one. hotukdeals (and the
+wider Pepper network it's part of — mydealz, dealabs, pepper.com) scores
+every deal by community "temperature": upvotes minus downvotes, shown
+next to the listing as e.g. `748°`. That's the same signal a person
+would actually use browsing the site themselves — sort by hot, skim the
+top — so `extract_temperature()` in `deal_finder.py` now pulls it out of
+the same listing text already being scanned for prices, and any deal at
+or above `min_temperature` (defaults to `DEFAULT_MIN_TEMPERATURE = 500`
+for every category unless overridden) qualifies as a gem on its own,
+even with no discount and regardless of `max_price`.
+
+This is opt-out, not opt-in: it applies to every category — including
+ones added later — unless that category sets its own `min_temperature`
+(to tune the bar) or an unreachably high one like `999999` (to disable
+it there). It's additive only: none of the existing price/discount rules
+change, this is purely a third way to qualify.
+
+**Honest caveat**: this environment (the one that built this feature)
+has no outbound network access to hotukdeals.com — blocked by sandbox
+egress policy — so `TEMPERATURE_RE` could not be checked against a real
+page. It's built from the "N°" convention used across the whole Pepper
+network and written to fail safe (no match → no temperature → this
+signal just doesn't fire, everything else works exactly as before), but
+it genuinely might not match hotukdeals' current markup. **Check the
+very first live run's log** for a line like:
+
+```
+Temperature seen on 4 listing(s): 12° to 861°
+```
+
+If every category instead logs `No temperature ("N°") pattern matched
+on this page.`, the regex needs adjusting for hotukdeals' actual markup
+— paste that log line (or a snippet of the raw HTML around a deal's
+heat score) to an AI coding assistant and ask it to fix `TEMPERATURE_RE`
+in `deal_finder.py`. If temperatures *are* being found but
+`DEFAULT_MIN_TEMPERATURE` (500) feels wrong once you've seen real
+numbers — everything clearing it, or nothing ever getting close —
+adjust that constant, or set `min_temperature` per category instead.
 
 ### Three kinds of email, so silence never has to be interpreted
 
@@ -161,14 +213,66 @@ risk rather than a materialized one, which is a real (if early —
 only 4 of those 21 runs were actual scheduled firings, the rest
 manual dispatches during development) answer, not just an assumption.
 
-Two items from that session are still open by design, not
-oversight: redefining "hidden gem" against accumulated price history
-instead of trusting hotukdeals' community-typed "was" price, and a
-`deal_state.json` pruning policy. Both need a short written spec
-(and, for the price-history one, a test fixture of saved sample HTML)
-before any code changes, per the council's explicit "don't start
-coding until someone writes that down" — rushing either one is the
-same mistake that shipped Kitchenware's bug in the first place.
+One item from that session is still open by design, not oversight:
+redefining "hidden gem" against accumulated price history instead of
+trusting hotukdeals' community-typed "was" price. It needs a short
+written spec (and a test fixture of saved sample HTML) before any code
+changes, per the council's explicit "don't start coding until someone
+writes that down" — rushing it is the same mistake that shipped
+Kitchenware's bug in the first place. The other still-open item,
+`deal_state.json` pruning, got partially addressed the same evening —
+see below.
+
+### 2026-08-16 evening: a live bug, then a push for more deals
+
+The BST fix above shipped but sat unmerged on a feature branch for a
+few hours — and GitHub Actions' `schedule` trigger only ever reads the
+workflow file on the **default branch**, not whatever branch happens
+to have the fix. So that evening's real digest still fired under the
+*old* config, at 18:34 UTC — 19:34 BST, not 6pm — which is exactly what
+the fix was for; it just hadn't gone live yet. Confirmed from the
+Actions run log (`[+] Email sent: 1 hidden gem found across 1
+category`, a Kitchenware air fryer), not guessed. Everything on the
+branch got merged into `main` right after, so the fix is now live.
+
+That prompted a broader ask: make the tool substantially better at
+actually finding deals, not just at reporting the ones it already
+caught reliably. Shipped the same evening:
+
+- **The community-temperature ("hot deal") signal** described above —
+  a new, price-independent way to qualify, live by default across
+  every category.
+- **Scan frequency: 2x/day → 6x/day** (every 4 hours UK local, same
+  DST-safe mechanism as the schedule fix above) — deals can be gone
+  within hours, so more frequent polling directly means catching more
+  before they expire. Backed by the 21-run evidence above of zero
+  throttling so far, not just assumed safe.
+- **A real correctness bug fix in `deal_state.json`'s `seen_urls`
+  cap** — the old code tracked seen URLs purely as a Python `set` and
+  trimmed with `list(seen)[-500:]`, but set iteration order isn't
+  insertion order, so that "keep the most recent 500" cap was actually
+  evicting an arbitrary 500, not the oldest ones. Harmless while every
+  category was nowhere near the cap (still true today), but a live bug
+  waiting to happen exactly because frequency and category count both
+  just went up. Now backed by an actual ordered list, so the cap keeps
+  what it's supposed to. This is the practical half of the "pruning
+  policy" item above — the correctness bug is fixed; a smarter
+  *time-based* eviction policy (vs. today's flat count cap) is the part
+  still open, and lower-stakes now that the cap is at least correct.
+- **`test_deal_finder.py`** — 32 unit tests over the parsing, keyword
+  matching, gem-evaluation, and state-trimming logic (including a
+  regression test for the bug above, and for the original Kitchenware
+  cleaning-spray failure mode), run automatically in CI (`Run tests`
+  step) before every real scan. Worth being precise about what this is
+  and isn't: it's built from hand-crafted fixtures, not saved real
+  hotukdeals HTML — this environment can't reach hotukdeals.com to
+  capture any — so it's a safety net against regressions in the code's
+  own logic as future edits land, not a validation against live
+  markup. That's still what `TEMPERATURE_RE` most needs (see
+  "Community-hot deals" above) and unit tests can't provide it.
+
+The price-history redefinition remains the one deliberately-deferred
+item — still needs that written spec first.
 
 ### Retailer links
 
@@ -231,7 +335,7 @@ accuracy of the price shown in the email.
     "name": "Laptop for Dad",
     "source_url": "https://www.hotukdeals.com/tag/laptop",
     "include_keywords": ["16gb"],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ram", "memory stick", "memory card", "sd card", "usb", "flash drive", "hard drive", "ssd", "external drive", "charger", "adapter", "case", "sleeve", "bag", "stand", "mouse", "cooling pad", "screen protector"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ram stick", "ram kit", "ram upgrade", "memory stick", "memory upgrade", "sodimm", "usb stick", "usb flash drive", "flash drive", "sd card", "memory card", "external hard drive", "external ssd", "external drive", "laptop bag", "laptop case", "laptop sleeve", "laptop stand", "cooling pad", "screen protector"],
     "max_price": 450,
     "min_discount_percent": 25,
     "currency": "£"
@@ -432,22 +536,39 @@ long, within the same 4-level climb limit as before (climbing further
 starts pulling in the shared container that wraps every deal on the
 page, which would mix in other listings' prices).
 
+`extract_temperature()` (see "Community-hot deals" above) reuses that
+same `nearby_text()` output rather than doing its own separate DOM walk
+— deliberately, to avoid a second full climb per listing — which means
+it inherits this exact same cross-contamination risk, just for heat
+scores instead of prices: on a page where a listing's own container is
+thin enough that climbing has to reach a shared ancestor, the
+temperature (like the price) can end up borrowed from a *different*
+nearby listing rather than the one being evaluated. Caught during
+development with a synthetic HTML fixture that deliberately under-nests
+listings — not confirmed either way against real hotukdeals markup,
+which the "temperature seen" log line and this section's price-mixing
+history both suggest is more deeply nested than that fixture, but worth
+knowing about if a "hot deal" gem's temperature ever looks implausible
+for its actual listing.
+
 ## Troubleshooting
 
 - **Blocked/CAPTCHA'd**: some sites (especially Amazon on repeated automated
   hits) may occasionally block the scraper. If a category errors out, it's
   skipped for that run and retried next time — it won't crash the others.
-- **Too many/few alerts**: the workflow fires at 6am/6pm UK local time
-  year-round — since cron itself is UTC-only and can't follow the
-  BST/GMT clock change, `.github/workflows/price-check.yml` schedules
-  four UTC firings (`0 5,6,17,18 * * *`, covering both DST offsets) and
-  a "Check UK local time" step skips the two that aren't actually
-  6am/6pm in `Europe/London` right now, so only two runs a day do real
-  work either way. To change the times or run on a plain interval
-  instead (e.g. every 6 hours, no DST-awareness needed), replace both
-  the cron line and the `steps.localtime.outputs.hour` checks — an
-  interval schedule like `0 */6 * * *` doesn't need the local-time gate
-  at all, since it isn't trying to hit a fixed wall-clock time.
+- **Too many/few alerts**: the workflow fires every 4 hours at fixed UK
+  local times (00:00, 04:00, 08:00, 12:00, 16:00, 20:00) year-round —
+  since cron itself is UTC-only and can't follow the BST/GMT clock
+  change, `.github/workflows/price-check.yml` schedules 12 UTC firings
+  (`0 0,3,4,7,8,11,12,15,16,19,20,23 * * *`, covering both DST offsets'
+  mappings of those 6 local times) and a "Check UK local time" step
+  skips the 6 that aren't actually one of those hours in
+  `Europe/London` right now, so only 6 runs a day do real work either
+  way. To change the times/frequency, or run on a plain interval instead
+  (no DST-awareness needed), replace the cron line and the `target` list
+  in the "Check UK local time" step — an interval schedule like
+  `0 */6 * * *` doesn't need the local-time gate at all, since it isn't
+  trying to hit fixed wall-clock times.
 - **No email arriving**: check the Actions run's **summary page** first — a
   missing secret or failed SMTP send shows up there as a yellow/red
   annotation (`notify.py` names exactly which secret is missing, or the
