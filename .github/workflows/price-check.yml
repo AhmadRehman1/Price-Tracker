@@ -2,11 +2,14 @@ name: Price Check
 
 on:
   schedule:
-    # Twice daily at 6am and 6pm UTC. Note: this is UTC, not UK local time —
-    # during BST (UK summer time, UTC+1) this lands at 7am/7pm local; during
-    # GMT (winter) it's exactly 6am/6pm local. Adjust the hours below if you
-    # want to compensate for that.
-    - cron: "0 6,18 * * *"
+    # cron is UTC-only and can't itself follow UK clock changes, so this fires
+    # at every UTC hour either DST state could need — GMT (winter): 6/18 UTC;
+    # BST (summer, UTC+1): 5/17 UTC — and the "Check UK local time" step below
+    # skips the run unless it's actually 6am/6pm in Europe/London right now.
+    # Net effect: real delivery stays pinned to 6am/6pm UK local year-round,
+    # instead of drifting to 7am/7pm local for the ~7 months/year BST is in
+    # effect (which is what a plain "0 6,18 * * *" UTC cron does).
+    - cron: "0 5,6,17,18 * * *"
   workflow_dispatch: {}   # lets you trigger a run manually from the Actions tab
 
 permissions:
@@ -25,18 +28,33 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7
 
+      - name: Check UK local time
+        id: localtime
+        run: |
+          hour=$(TZ=Europe/London date +%H)
+          echo "hour=$hour" >> "$GITHUB_OUTPUT"
+          if [ "$hour" = "06" ] || [ "$hour" = "18" ]; then
+            echo "It's ${hour}:00 in the UK — this is a real run."
+          else
+            echo "It's ${hour}:00 in the UK, not 6am/18:00 — this is the other DST offset's cron firing, skipping."
+          fi
+
       - name: Set up Python
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.hour == '06' || steps.localtime.outputs.hour == '18'
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.hour == '06' || steps.localtime.outputs.hour == '18'
         run: pip install -r requirements.txt
 
       - name: Run deal finder
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.hour == '06' || steps.localtime.outputs.hour == '18'
         run: python deal_finder.py
 
       - name: Commit updated state
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.hour == '06' || steps.localtime.outputs.hour == '18'
         uses: stefanzweifel/git-auto-commit-action@v7
         with:
           commit_message: "Update price state [skip ci]"

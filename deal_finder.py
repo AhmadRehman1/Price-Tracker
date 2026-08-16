@@ -218,6 +218,7 @@ def build_gem_entry(category_name, title, url, current_price, original_price, re
         # otherwise fall back to the hotukdeals thread itself.
         "link_url": retailer_url or url,
         "retailer_name": retailer_name,
+        "retailer_resolved": retailer_url is not None,
     }
 
 
@@ -568,18 +569,50 @@ def send_status_ping(health):
     send_email("Deal finder: no new gems this run", "\n".join(lines))
 
 
-def check_scanner_health(health):
+# Below this many gems, a 0% retailer-link resolution rate is equally well
+# explained by one or two individually-awkward listings (e.g. a merchant
+# hotukdeals doesn't cloak, or a redirect that timed out) as by an actual
+# break — not worth a warning until there's enough volume to rule that out.
+RETAILER_LINK_FLOOR_SAMPLE = 3
+
+
+def _retailer_link_problem(all_gems):
+    """resolve_retailer_link() is a second, independent fetch path — a request
+    for the deal's own hotukdeals page, then a redirect follow — with its own
+    way to silently break (hotukdeals renaming the hydration JSON keys it
+    regexes for, or blocking that specific request pattern) that the
+    listings-found signal in _health_problems can't see at all: a broken
+    resolver doesn't stop any gems being found, it just quietly degrades
+    every link back to the hotukdeals thread instead of the retailer page.
+    Only flags a full stop (zero successes) with enough gems this run to
+    rule out ordinary per-listing resolution misses."""
+    if len(all_gems) < RETAILER_LINK_FLOOR_SAMPLE:
+        return None
+    if any(g["retailer_resolved"] for g in all_gems):
+        return None
+    return (
+        f"Retailer-link resolution failed for all {len(all_gems)} gem(s) this "
+        f"run — every link fell back to the hotukdeals thread instead of the "
+        f"retailer page. hotukdeals may have changed the embedded JSON "
+        f"resolve_retailer_link() relies on (merchantName / "
+        f"linkCloakedItemMainButton), or started blocking that request."
+    )
+
+
+def check_scanner_health(health, all_gems):
     """A quiet week (zero *gems*) and a broken scraper (zero *listings* found
     at all) look identical from the digest alone — this is the difference.
     Sent as a separate, distinctly-subjected email from the regular digest,
     so it's never missed or confused with "nothing new today"."""
     problems = _health_problems(health)
-    if not problems:
+    retailer_problem = _retailer_link_problem(all_gems)
+    if not problems and not retailer_problem:
         return
 
     lines = [
         "deal_finder.py may not be working correctly — one or more categories "
-        "returned far fewer listings than normal, or failed to fetch at all.",
+        "returned far fewer listings than normal, failed to fetch at all, or "
+        "retailer-link resolution broke.",
         "",
     ]
     for h in problems:
@@ -590,6 +623,8 @@ def check_scanner_health(health):
                 f"- {h['name']} ({h['source_url']}): only {h['listings_found']} "
                 f"listing(s) found on the page (normally 10+)"
             )
+    if retailer_problem:
+        lines.append(f"- {retailer_problem}")
     lines += [
         "",
         "Likely causes: hotukdeals changed its page layout so the scraper's "
@@ -599,7 +634,10 @@ def check_scanner_health(health):
         "If you're not sure how to fix this yourself, paste this email along "
         "with deal_finder.py to an AI coding assistant and ask it to investigate.",
     ]
-    print(f"::warning::Scanner health check failed for: {', '.join(h['name'] for h in problems)}")
+    warning_names = [h["name"] for h in problems]
+    if retailer_problem:
+        warning_names.append("retailer-link resolution")
+    print(f"::warning::Scanner health check failed for: {', '.join(warning_names)}")
     send_email("Deal finder health check failed", "\n".join(lines))
 
 
@@ -622,7 +660,7 @@ def main():
         print("No new gems across any category this run.")
         send_status_ping(health)
 
-    check_scanner_health(health)
+    check_scanner_health(health, all_gems)
 
     print("Done.")
 

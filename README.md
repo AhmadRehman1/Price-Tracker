@@ -136,6 +136,40 @@ the rest of it — actually got followed through on. It hadn't, fully:
 this file's `check_prices.py` deletion is a direct result of that
 session's top action item.
 
+That second session's other cheap, well-specified items have since
+shipped too: the 6am/6pm schedule no longer drifts an hour during
+BST (see "Too many/few alerts" in Troubleshooting), and the
+`Laptop for Dad` category picked up the same accessory-exclusion
+pattern the iPad categories already had (see `watch_categories.json`
+below) — an audit item the council flagged but nobody had actually
+done, checking whether the exact failure mode that mis-flagged a
+£1.27 cleaning spray as a Kitchenware "gem" could happen elsewhere
+too. It could have: nothing stopped a cheap 16GB USB stick or RAM
+kit from clearing the laptop category's price bar the same way.
+
+The council's third suggestion — mine the Actions run history for
+free evidence on the IP-blocking risk before assuming it — has also
+now been done, across all 21 runs to date: the health-check email has
+never fired, hotukdeals.com has been fetched successfully every time,
+and per-category listing counts are flat (Laptop for Dad steady at
+30, Kitchenware at 29, the iPad categories 10–11) with no downward
+trend. The one real failure in that history (run #3) was an unrelated
+git bootstrap bug — `git-auto-commit-action` referencing a state
+filename that didn't exist yet — fixed by the next run, nothing to do
+with hotukdeals or GitHub's IP range. So: still genuinely untested
+risk rather than a materialized one, which is a real (if early —
+only 4 of those 21 runs were actual scheduled firings, the rest
+manual dispatches during development) answer, not just an assumption.
+
+Two items from that session are still open by design, not
+oversight: redefining "hidden gem" against accumulated price history
+instead of trusting hotukdeals' community-typed "was" price, and a
+`deal_state.json` pruning policy. Both need a short written spec
+(and, for the price-history one, a test fixture of saved sample HTML)
+before any code changes, per the council's explicit "don't start
+coding until someone writes that down" — rushing either one is the
+same mistake that shipped Kitchenware's bug in the first place.
+
 ### Retailer links
 
 hotukdeals' own "Get deal" button has no static link in the page HTML —
@@ -172,6 +206,18 @@ either way. This only runs for deals that already passed the
 keyword/price filter, not all 30-ish links on a page, so it's a small,
 bounded number of extra requests per run.
 
+This is a second, independent fetch path with its own way to break
+silently — hotukdeals renaming `merchantName`/
+`linkCloakedItemMainButton`, or blocking that specific request — and
+for a while nothing was watching it: the health check above only
+looked at the main listings scrape, so a fully broken resolver would
+just degrade every link back to the hotukdeals thread forever without
+ever tripping an alert. `check_scanner_health()` now also fires if
+*every* gem in a run failed to resolve a retailer link (with at least
+3 gems, to rule out one-off per-listing misses rather than a real
+break), folded into the same `Deal finder health check failed` email
+rather than a new one.
+
 One thing this does *not* change: prices themselves are still parsed
 from hotukdeals' community-written text (see "A note on accuracy"
 below) — only the link destination is now the real retailer, not the
@@ -185,7 +231,7 @@ accuracy of the price shown in the email.
     "name": "Laptop for Dad",
     "source_url": "https://www.hotukdeals.com/tag/laptop",
     "include_keywords": ["16gb"],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ram", "memory stick", "memory card", "sd card", "usb", "flash drive", "hard drive", "ssd", "external drive", "charger", "adapter", "case", "sleeve", "bag", "stand", "mouse", "cooling pad", "screen protector"],
     "max_price": 450,
     "min_discount_percent": 25,
     "currency": "£"
@@ -391,10 +437,17 @@ page, which would mix in other listings' prices).
 - **Blocked/CAPTCHA'd**: some sites (especially Amazon on repeated automated
   hits) may occasionally block the scraper. If a category errors out, it's
   skipped for that run and retried next time — it won't crash the others.
-- **Too many/few alerts**: adjust the cron schedule in
-  `.github/workflows/price-check.yml` — currently `0 6,18 * * *` (6am/6pm
-  UTC). Use an interval like `0 */6 * * *` instead if you'd rather run
-  every N hours than at fixed times.
+- **Too many/few alerts**: the workflow fires at 6am/6pm UK local time
+  year-round — since cron itself is UTC-only and can't follow the
+  BST/GMT clock change, `.github/workflows/price-check.yml` schedules
+  four UTC firings (`0 5,6,17,18 * * *`, covering both DST offsets) and
+  a "Check UK local time" step skips the two that aren't actually
+  6am/6pm in `Europe/London` right now, so only two runs a day do real
+  work either way. To change the times or run on a plain interval
+  instead (e.g. every 6 hours, no DST-awareness needed), replace both
+  the cron line and the `steps.localtime.outputs.hour` checks — an
+  interval schedule like `0 */6 * * *` doesn't need the local-time gate
+  at all, since it isn't trying to hit a fixed wall-clock time.
 - **No email arriving**: check the Actions run's **summary page** first — a
   missing secret or failed SMTP send shows up there as a yellow/red
   annotation (`notify.py` names exactly which secret is missing, or the
