@@ -2,11 +2,23 @@ name: Price Check
 
 on:
   schedule:
-    # Twice daily at 6am and 6pm UTC. Note: this is UTC, not UK local time —
-    # during BST (UK summer time, UTC+1) this lands at 7am/7pm local; during
-    # GMT (winter) it's exactly 6am/6pm local. Adjust the hours below if you
-    # want to compensate for that.
-    - cron: "0 6,18 * * *"
+    # Every 4 hours UK local time (00/04/08/12/16/20), up from twice a day —
+    # deals on hotukdeals can be gone within hours, so more frequent polling
+    # directly means catching more of them before they expire. Bumped after
+    # checking real evidence, not assuming it's safe: 21 prior Actions runs
+    # never once had the health check trip or hotukdeals return anything but
+    # a clean fetch (see README), so there's real headroom before this is a
+    # meaningful IP-blocking risk. Actions minutes cost is negligible either
+    # way — a few seconds of real work per run, comfortably inside the free
+    # tier's 2,000 minutes/month even at 6 real runs/day.
+    #
+    # cron is UTC-only and can't itself follow UK clock changes, so this
+    # fires at every UTC hour either DST state could need for 00/04/08/12/16/20
+    # local — GMT (winter, UTC+0): 0/4/8/12/16/20 UTC; BST (summer, UTC+1):
+    # 23/3/7/11/15/19 UTC — and the "Check UK local time" step below skips
+    # the ones that aren't actually one of those six hours in Europe/London
+    # right now, so only 6 runs/day ever do real work either way.
+    - cron: "0 0,3,4,7,8,11,12,15,16,19,20,23 * * *"
   workflow_dispatch: {}   # lets you trigger a run manually from the Actions tab
 
 permissions:
@@ -25,18 +37,43 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7
 
+      - name: Check UK local time
+        id: localtime
+        run: |
+          hour=$(TZ=Europe/London date +%H)
+          run_now=false
+          for target in 00 04 08 12 16 20; do
+            if [ "$hour" = "$target" ]; then
+              run_now=true
+            fi
+          done
+          echo "run_now=$run_now" >> "$GITHUB_OUTPUT"
+          if [ "$run_now" = "true" ]; then
+            echo "It's ${hour}:00 in the UK — this is a real run."
+          else
+            echo "It's ${hour}:00 in the UK, not one of 00/04/08/12/16/20 — this is the other DST offset's cron firing, skipping."
+          fi
+
       - name: Set up Python
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
         run: pip install -r requirements.txt
 
+      - name: Run tests
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
+        run: python -m unittest test_deal_finder -v
+
       - name: Run deal finder
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
         run: python deal_finder.py
 
       - name: Commit updated state
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
         uses: stefanzweifel/git-auto-commit-action@v7
         with:
           commit_message: "Update price state [skip ci]"

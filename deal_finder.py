@@ -3,9 +3,11 @@
 Hidden-gem deal finder.
 
 Scans a whole listings page — e.g. a hotukdeals category/tag page — and
-flags any deal that matches your criteria: either cheap enough outright,
-or discounted enough off its original price. Good for "find me a laptop
-for my dad" style browsing rather than tracking one specific item.
+flags any deal that matches your criteria: cheap enough outright,
+discounted enough off its original price, or hot enough with the
+hotukdeals community (its "temperature" heat score) even with no known
+discount. Good for "find me a laptop for my dad" style browsing rather
+than tracking one specific item.
 
 Works with any hotukdeals /tag/<category> or /search?q=<term> page, since
 those all share the same URL and layout conventions. To watch something
@@ -43,6 +45,42 @@ HEADERS = {
 PRICE_RE = re.compile(r"£\s?(\d[\d,]*(?:\.\d{1,2})?)")
 # Matches "was £499", "RRP £499", "was £499.99"
 WAS_PRICE_RE = re.compile(r"(?:was|rrp|originally)\s*£\s?(\d[\d,]*(?:\.\d{1,2})?)", re.IGNORECASE)
+
+# hotukdeals (and the wider Pepper network it's part of — mydealz, dealabs,
+# pepper.com) score every deal by community "temperature": upvotes minus
+# downvotes, shown next to the listing as e.g. "748°" (negative for
+# poorly-received deals). It's the same signal a human would actually use
+# when browsing — sort by hot, skim the top — so it works as a *second*,
+# independent "is this genuinely good" check alongside price/discount rules,
+# one that doesn't need a per-category price ceiling tuned in advance.
+#
+# Caveat, in the interest of not overstating confidence: this environment
+# has no outbound access to hotukdeals.com (blocked by the sandbox's egress
+# policy), so this regex could not be verified against a live page — it's
+# built from the well-established "N°" convention used across the whole
+# Pepper network, not confirmed against this session's actual markup. It's
+# written to fail safe: if it doesn't match anything on a real page, no
+# temperature is extracted, no gem gets flagged on this signal, and nothing
+# else about the scanner is affected — the existing price/discount rules
+# work exactly as before either way. Check the "temperature seen: ..." line
+# in the very first live run's log after this ships to confirm it's
+# actually matching; adjust the regex or DEFAULT_MIN_TEMPERATURE if not.
+#
+# The negative lookahead excludes "180°C"/"200°F" (oven/appliance
+# temperatures, plausible in a Kitchenware listing's own title or
+# description) from being misread as a community heat score — caught by a
+# test case during development, not live data, so still worth a second look
+# once real listings are flowing.
+TEMPERATURE_RE = re.compile(r"(-?\d[\d,]*)\s?°(?![CcFf])")
+
+# Deals in this range and above are the ones a human skimming "hot" on
+# hotukdeals would actually stop and look at, based on general familiarity
+# with the site's scale — not verified against live data from this session
+# (see TEMPERATURE_RE above). Recalibrate from real observed values once
+# there's a few days of run logs to look at: if "temperature seen" values
+# cluster well below this, the site's scale runs cooler than assumed and
+# this should come down; if every deal on the page clears it, raise it.
+DEFAULT_MIN_TEMPERATURE = 500
 
 # Each hotukdeals deal page embeds a hydration JSON blob with the retailer
 # name and a cloaked outbound link — present in the raw HTML (no JS needed).
@@ -152,7 +190,20 @@ def matches_keywords(title, include_keywords, exclude_keywords):
     return True
 
 
-def evaluate_deal(title, current_price, original_price, category):
+def extract_temperature(text):
+    """Returns the deal's community "temperature" (hotukdeals' upvotes-minus-
+    downvotes heat score) as an int, or None if no "N°" pattern is found in
+    the listing's nearby text. See TEMPERATURE_RE above for the caveat on
+    this not being verified against a live page. Takes the first match —
+    same container text used for price parsing, and in practice there's only
+    one temperature figure per listing."""
+    match = TEMPERATURE_RE.search(text)
+    if not match:
+        return None
+    return to_float(match.group(1))
+
+
+def evaluate_deal(title, current_price, original_price, temperature, category):
     reasons = []
     if current_price is not None and current_price <= category["max_price"]:
         reasons.append(f"cheap: {category['currency']}{current_price:.2f} <= threshold {category['currency']}{category['max_price']:.2f}")
@@ -161,6 +212,15 @@ def evaluate_deal(title, current_price, original_price, category):
         discount_pct = round((1 - current_price / original_price) * 100)
         if discount_pct >= category.get("min_discount_percent", 101):
             reasons.append(f"{discount_pct}% off (was {category['currency']}{original_price:.2f})")
+
+    # Opt-out rather than opt-in: defaults on for every category (including
+    # ones added later) at DEFAULT_MIN_TEMPERATURE, since a genuinely
+    # community-hot deal is worth surfacing regardless of whether that
+    # category's price/discount rules happen to catch it too. Set
+    # "min_temperature" to a specific value to tune per category, or to a
+    # number above any real temperature (e.g. 999999) to disable it for one.
+    if temperature is not None and temperature >= category.get("min_temperature", DEFAULT_MIN_TEMPERATURE):
+        reasons.append(f"{temperature:g}° hot deal (community-voted)")
 
     return reasons
 
@@ -195,8 +255,8 @@ def resolve_retailer_link(deal_url):
     return retailer_url, retailer_name
 
 
-def build_gem_entry(category_name, title, url, current_price, original_price, reasons, currency,
-                     retailer_url=None, retailer_name=None):
+def build_gem_entry(category_name, title, url, current_price, original_price, temperature, reasons,
+                     currency, retailer_url=None, retailer_name=None):
     price_str = f"{currency}{current_price:.2f}" if current_price is not None else "price unclear"
     discount_pct = None
     original_price_str = None
@@ -213,11 +273,13 @@ def build_gem_entry(category_name, title, url, current_price, original_price, re
         "original_price_str": original_price_str,
         "discount_pct": discount_pct,
         "savings_str": savings_str,
+        "temperature": temperature,
         "reasons": reasons,
         # Link to the real retailer page when we managed to resolve one;
         # otherwise fall back to the hotukdeals thread itself.
         "link_url": retailer_url or url,
         "retailer_name": retailer_name,
+        "retailer_resolved": retailer_url is not None,
     }
 
 
@@ -235,7 +297,17 @@ def process_category(category, state, all_gems):
     source_url = category["source_url"]
     print(f"Scanning: {name} ({source_url})")
     cat_state = state.setdefault(name, {"seen_urls": []})
-    seen = set(cat_state["seen_urls"])
+    # Kept as an ordered list (oldest-seen first), not just a set: the old
+    # code tracked `seen` purely as a set and trimmed with `list(seen)[-N:]`,
+    # but Python set iteration order isn't insertion order — that trim was
+    # evicting an effectively arbitrary 500, not the oldest 500, so a URL
+    # seen seconds ago could get dropped while one from months back stayed.
+    # Harmless while every category is well under the 500 cap (as they all
+    # are today), but a real latent bug now that scan frequency and category
+    # count are both going up. `seen_order` is the source of truth for what
+    # gets kept; `seen` alongside it is just an O(1) membership check.
+    seen_order = list(cat_state["seen_urls"])
+    seen = set(seen_order)
 
     try:
         resp = requests.get(source_url, headers=HEADERS, timeout=20)
@@ -249,6 +321,7 @@ def process_category(category, state, all_gems):
     deal_links = find_deal_links(soup, category["source_url"])
     print(f"  Found {len(deal_links)} deal links on the page.")
 
+    temperatures_seen = []
     new_gems = 0
     for deal in deal_links:
         if deal["url"] in seen:
@@ -261,14 +334,20 @@ def process_category(category, state, all_gems):
         try:
             text = nearby_text(deal["anchor"])
             current_price, original_price = extract_prices(text)
-            reasons = evaluate_deal(deal["title"], current_price, original_price, category)
+            temperature = extract_temperature(text)
+            if temperature is not None:
+                temperatures_seen.append(temperature)
+            reasons = evaluate_deal(deal["title"], current_price, original_price, temperature, category)
         except Exception as e:
             # One malformed listing shouldn't take down the whole run — skip it,
             # leave it unmarked in `seen` so it gets another chance next time.
             print(f"  [!] Skipping unparseable deal: {deal['title'][:60]} ({e})")
             continue
 
-        seen.add(deal["url"])  # mark as seen either way, so we don't re-check non-matches forever
+        # Mark as seen either way, so we don't re-check non-matches forever.
+        if deal["url"] not in seen:
+            seen.add(deal["url"])
+            seen_order.append(deal["url"])
 
         if reasons:
             print(f"  [+] Gem: {deal['title'][:70]} -> {reasons}")
@@ -278,13 +357,22 @@ def process_category(category, state, all_gems):
             else:
                 print(f"      -> couldn't resolve a retailer link, linking to hotukdeals instead")
             all_gems.append(build_gem_entry(
-                name, deal["title"], deal["url"], current_price, original_price, reasons,
+                name, deal["title"], deal["url"], current_price, original_price, temperature, reasons,
                 category["currency"], retailer_url=retailer_url, retailer_name=retailer_name,
             ))
             new_gems += 1
 
-    # Trim state so it doesn't grow forever.
-    cat_state["seen_urls"] = list(seen)[-MAX_SEEN_PER_CATEGORY:]
+    # Observability for TEMPERATURE_RE's live accuracy (see its comment above)
+    # — the first thing to check in the run log if hot-deal gems never show up.
+    if temperatures_seen:
+        print(f"  Temperature seen on {len(temperatures_seen)} listing(s): "
+              f"{min(temperatures_seen):g}° to {max(temperatures_seen):g}°")
+    else:
+        print("  No temperature (\"N°\") pattern matched on this page.")
+
+    # Trim state so it doesn't grow forever, keeping the most-recently-seen
+    # MAX_SEEN_PER_CATEGORY URLs now that seen_order is actually ordered.
+    cat_state["seen_urls"] = seen_order[-MAX_SEEN_PER_CATEGORY:]
     cat_state["last_checked"] = datetime.now(timezone.utc).isoformat()
     if new_gems == 0:
         print("  No new gems this run.")
@@ -351,6 +439,8 @@ def _render_text_digest(by_category, total, timestamp):
                 )
             else:
                 lines.append(f"   {gem['price_str']}")
+            if gem["temperature"] is not None:
+                lines.append(f"   {gem['temperature']:g}° community heat")
             lines.append(f"   {'; '.join(gem['reasons'])}")
             lines.append(f"   {gem['link_url']}")
             lines.append("")
@@ -363,14 +453,32 @@ def _render_text_digest(by_category, total, timestamp):
     return "\n".join(lines).strip()
 
 
+def _temperature_badge_html(gem):
+    """Small heat badge — only rendered when a temperature was actually
+    extracted (see TEMPERATURE_RE), separate from whether it was the reason
+    this gem qualified, since it's useful context either way."""
+    if gem["temperature"] is None:
+        return ""
+    return (
+        f'<td style="padding-left:9px;"><span style="display:inline-block;'
+        f'background-color:{HERO_BG};color:{HERO_TEXT};font-size:12px;'
+        f'font-weight:800;padding:4px 10px;border-radius:999px;'
+        f'white-space:nowrap;letter-spacing:0.01em;">&#128293; {gem["temperature"]:g}&deg;</span></td>'
+    )
+
+
 def _price_block_html(gem):
     if gem["discount_pct"] is not None:
         return f"""
           <td style="font-size:24px;font-weight:800;color:{TEXT_PRIMARY};padding-right:9px;letter-spacing:-0.02em;">{html.escape(gem['price_str'])}</td>
           <td style="font-size:14px;color:{TEXT_MUTED};text-decoration:line-through;padding-right:9px;">{html.escape(gem['original_price_str'])}</td>
           <td><span style="display:inline-block;background-color:{DISCOUNT_BG};color:{DISCOUNT_TEXT};font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px;white-space:nowrap;letter-spacing:0.01em;">{gem['discount_pct']}% OFF</span></td>
+          {_temperature_badge_html(gem)}
         """
-    return f'<td style="font-size:24px;font-weight:800;color:{TEXT_PRIMARY};letter-spacing:-0.02em;">{html.escape(gem["price_str"])}</td>'
+    return (
+        f'<td style="font-size:24px;font-weight:800;color:{TEXT_PRIMARY};letter-spacing:-0.02em;">{html.escape(gem["price_str"])}</td>'
+        f'{_temperature_badge_html(gem)}'
+    )
 
 
 def _cta_button_html(url, label="View deal"):
@@ -415,8 +523,9 @@ def _gem_card_html(gem):
 
 
 def _hero_html(top_gem):
-    """Featured card for the single best discount of the run — skipped
-    entirely if nothing this run actually has a known discount."""
+    """Featured card for the single best discount of the run, falling back to
+    the hottest community-voted deal if nothing has a known discount —
+    skipped entirely only if neither signal is available for anything."""
     if top_gem is None:
         return ""
     title = html.escape(top_gem["title"])
@@ -487,7 +596,7 @@ def _render_html_digest(by_category, total, timestamp, top_gem):
 <tr><td style="padding:22px 32px 28px 32px;background-color:{PAGE_BG};border-top:1px solid {BORDER};">
   <div style="font-size:11px;color:{TEXT_MUTED};line-height:1.6;font-family:{FONT_STACK};">
     Prices are parsed from hotukdeals listings and may be inaccurate — always confirm on the retailer's page before buying.<br>
-    Sent automatically by deal_finder.py, twice daily at 6am and 6pm.
+    Sent automatically by deal_finder.py, every 4 hours (UK time).
   </div>
 </td></tr>
 </table>
@@ -507,15 +616,26 @@ def send_digest_email(all_gems):
         by_category.setdefault(gem["category"], []).append(gem)
 
     # Best discount first within each category; undiscounted "cheap outright"
-    # gems (no discount_pct) sort after the discounted ones.
+    # gems (no discount_pct) sort after the discounted ones, highest
+    # community temperature first among those (falls back to page order,
+    # i.e. no reordering, when temperature is unknown for all of them).
     for gems in by_category.values():
-        gems.sort(key=lambda g: (g["discount_pct"] is None, -(g["discount_pct"] or 0)))
+        gems.sort(key=lambda g: (g["discount_pct"] is None, -(g["discount_pct"] or 0), -(g["temperature"] or 0)))
 
     top_gem = max(
         (g for g in all_gems if g["discount_pct"] is not None),
         key=lambda g: g["discount_pct"],
         default=None,
     )
+    if top_gem is None:
+        # No discounted gem this run — fall back to the hottest one by
+        # community temperature, if any, so the hero card only goes empty
+        # when nothing at all stood out on either signal.
+        top_gem = max(
+            (g for g in all_gems if g["temperature"] is not None),
+            key=lambda g: g["temperature"],
+            default=None,
+        )
 
     total = len(all_gems)
     timestamp = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
@@ -568,18 +688,50 @@ def send_status_ping(health):
     send_email("Deal finder: no new gems this run", "\n".join(lines))
 
 
-def check_scanner_health(health):
+# Below this many gems, a 0% retailer-link resolution rate is equally well
+# explained by one or two individually-awkward listings (e.g. a merchant
+# hotukdeals doesn't cloak, or a redirect that timed out) as by an actual
+# break — not worth a warning until there's enough volume to rule that out.
+RETAILER_LINK_FLOOR_SAMPLE = 3
+
+
+def _retailer_link_problem(all_gems):
+    """resolve_retailer_link() is a second, independent fetch path — a request
+    for the deal's own hotukdeals page, then a redirect follow — with its own
+    way to silently break (hotukdeals renaming the hydration JSON keys it
+    regexes for, or blocking that specific request pattern) that the
+    listings-found signal in _health_problems can't see at all: a broken
+    resolver doesn't stop any gems being found, it just quietly degrades
+    every link back to the hotukdeals thread instead of the retailer page.
+    Only flags a full stop (zero successes) with enough gems this run to
+    rule out ordinary per-listing resolution misses."""
+    if len(all_gems) < RETAILER_LINK_FLOOR_SAMPLE:
+        return None
+    if any(g["retailer_resolved"] for g in all_gems):
+        return None
+    return (
+        f"Retailer-link resolution failed for all {len(all_gems)} gem(s) this "
+        f"run — every link fell back to the hotukdeals thread instead of the "
+        f"retailer page. hotukdeals may have changed the embedded JSON "
+        f"resolve_retailer_link() relies on (merchantName / "
+        f"linkCloakedItemMainButton), or started blocking that request."
+    )
+
+
+def check_scanner_health(health, all_gems):
     """A quiet week (zero *gems*) and a broken scraper (zero *listings* found
     at all) look identical from the digest alone — this is the difference.
     Sent as a separate, distinctly-subjected email from the regular digest,
     so it's never missed or confused with "nothing new today"."""
     problems = _health_problems(health)
-    if not problems:
+    retailer_problem = _retailer_link_problem(all_gems)
+    if not problems and not retailer_problem:
         return
 
     lines = [
         "deal_finder.py may not be working correctly — one or more categories "
-        "returned far fewer listings than normal, or failed to fetch at all.",
+        "returned far fewer listings than normal, failed to fetch at all, or "
+        "retailer-link resolution broke.",
         "",
     ]
     for h in problems:
@@ -590,6 +742,8 @@ def check_scanner_health(health):
                 f"- {h['name']} ({h['source_url']}): only {h['listings_found']} "
                 f"listing(s) found on the page (normally 10+)"
             )
+    if retailer_problem:
+        lines.append(f"- {retailer_problem}")
     lines += [
         "",
         "Likely causes: hotukdeals changed its page layout so the scraper's "
@@ -599,7 +753,10 @@ def check_scanner_health(health):
         "If you're not sure how to fix this yourself, paste this email along "
         "with deal_finder.py to an AI coding assistant and ask it to investigate.",
     ]
-    print(f"::warning::Scanner health check failed for: {', '.join(h['name'] for h in problems)}")
+    warning_names = [h["name"] for h in problems]
+    if retailer_problem:
+        warning_names.append("retailer-link resolution")
+    print(f"::warning::Scanner health check failed for: {', '.join(warning_names)}")
     send_email("Deal finder health check failed", "\n".join(lines))
 
 
@@ -622,7 +779,7 @@ def main():
         print("No new gems across any category this run.")
         send_status_ping(health)
 
-    check_scanner_health(health)
+    check_scanner_health(health, all_gems)
 
     print("Done.")
 
