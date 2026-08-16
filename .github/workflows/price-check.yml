@@ -19,7 +19,17 @@ on:
     # the ones that aren't actually one of those six hours in Europe/London
     # right now, so only 6 runs/day ever do real work either way.
     - cron: "0 0,3,4,7,8,11,12,15,16,19,20,23 * * *"
-  workflow_dispatch: {}   # lets you trigger a run manually from the Actions tab
+  workflow_dispatch:   # lets you trigger a run manually from the Actions tab
+    inputs:
+      debug_temperature:
+        description: >-
+          Dump raw context around any "°" character found in each page's
+          HTML, to a max of 5 snippets per category. For diagnosing
+          TEMPERATURE_RE in deal_finder.py against real markup — see
+          "Community-hot deals" in the README. Doesn't affect scheduled
+          runs; only applies when triggered manually with this checked.
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -33,6 +43,7 @@ jobs:
       SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
       SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
       ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+      DEBUG_TEMPERATURE: ${{ inputs.debug_temperature && '1' || '' }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7

@@ -292,6 +292,33 @@ def build_gem_entry(category_name, title, url, current_price, original_price, te
 LISTING_COUNT_FLOOR = 3
 
 
+def debug_temperature_markup(raw_html, max_snippets=5):
+    """Opt-in diagnostic (DEBUG_TEMPERATURE=1 env var, or the workflow's
+    "Run workflow" button with the debug_temperature checkbox) for when
+    TEMPERATURE_RE isn't matching on a real page — as confirmed happening
+    on the first live run after this feature shipped, from an environment
+    with no way to inspect hotukdeals' actual markup directly. Prints raw
+    context around every literal "°" in the page's full HTML (not just
+    near a deal link, and before any BeautifulSoup text-extraction that
+    might already be losing the structure that matters), so the real
+    pattern can be read directly from the Actions log instead of guessed
+    again. Deliberately not wired into a normal run's logic — this only
+    ever prints, never changes what gets scanned or flagged."""
+    if not os.environ.get("DEBUG_TEMPERATURE"):
+        return
+    indices = [i for i, ch in enumerate(raw_html) if ch == "°"]
+    print(f"  [debug] Raw HTML contains {len(indices)} '°' character(s).")
+    for i in indices[:max_snippets]:
+        start, end = max(0, i - 60), min(len(raw_html), i + 20)
+        snippet = raw_html[start:end].replace("\n", "\\n")
+        print(f"  [debug]   ...{snippet}...")
+    if not indices:
+        print("  [debug] No '°' anywhere in the raw HTML — the temperature "
+              "score likely isn't in the server-rendered page at all (e.g. "
+              "loaded client-side), not just formatted differently than "
+              "TEMPERATURE_RE expects.")
+
+
 def process_category(category, state, all_gems):
     name = category["name"]
     source_url = category["source_url"]
@@ -316,6 +343,8 @@ def process_category(category, state, all_gems):
         print(f"  [!] Failed to fetch listing page: {e}")
         return {"name": name, "source_url": source_url, "fetch_ok": False,
                 "listings_found": 0, "detail": str(e)}
+
+    debug_temperature_markup(resp.text)
 
     soup = BeautifulSoup(resp.text, "html.parser")
     deal_links = find_deal_links(soup, category["source_url"])
