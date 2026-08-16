@@ -14,7 +14,7 @@
     "include_keywords": [],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "ipad air", "ipad pro", "ipad mini", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
     "max_price": 380,
-    "min_discount_percent": 12,
+    "min_discount_percent": 1,
     "currency": "£"
   },
   {
@@ -22,8 +22,8 @@
     "source_url": "https://www.hotukdeals.com/tag/ipad",
     "include_keywords": ["ipad air"],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
-    "max_price": 520,
-    "min_discount_percent": 15,
+    "max_price": 580,
+    "min_discount_percent": 1,
     "currency": "£"
   },
   {

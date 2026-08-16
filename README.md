@@ -196,7 +196,7 @@ accuracy of the price shown in the email.
     "include_keywords": [],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "ipad air", "ipad pro", "ipad mini", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
     "max_price": 380,
-    "min_discount_percent": 12,
+    "min_discount_percent": 1,
     "currency": "£"
   },
   {
@@ -204,8 +204,8 @@ accuracy of the price shown in the email.
     "source_url": "https://www.hotukdeals.com/tag/ipad",
     "include_keywords": ["ipad air"],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
-    "max_price": 520,
-    "min_discount_percent": 15,
+    "max_price": 580,
+    "min_discount_percent": 1,
     "currency": "£"
   },
   {
@@ -249,13 +249,23 @@ the same `/tag/ipad` page:
 
 - **iPad (base)** — `exclude_keywords` rules out "ipad air"/"ipad
   pro"/"ipad mini" (as well as the usual accessory listings) so only the
-  entry-level line is considered. `max_price` (£380) and
-  `min_discount_percent` (12%) are set to agree with each other: 12% off
-  the £429 RRP lands right around £380, so either rule catches roughly
-  the same real discount.
+  entry-level line is considered. `min_discount_percent` is set to `1`
+  — effectively "any discount at all counts" — rather than some
+  specific percentage, because steep percentage cuts basically never
+  happen on Apple gear; requiring a real discount threshold just meant
+  this category never fired. `max_price` (£380) is doing the actual
+  work as the "good price" signal: the base iPad's RRP is £429, and
+  real UK retailer prices for it currently run £334–£347, so £380 sits
+  comfortably inside that real range without being so low it excludes
+  genuine deals.
 - **iPad Air** — `include_keywords: ["ipad air"]` targets that line
-  specifically. `max_price` (£520) sits comfortably above the £599 RRP
-  at a real discount.
+  specifically. Same `min_discount_percent: 1` reasoning as above. Apple
+  refreshed the 11" Air (M4) with a UK RRP of £749 — up sharply from the
+  £599 this category was originally calibrated against — but real
+  third-party retailer prices haven't followed RRP up; they currently
+  cluster £547–£577. `max_price` (£580) is set just above that real
+  cluster, not off the new RRP, so it still means "a genuinely good
+  price" rather than "any price below an inflated list price."
 - **Promotions** — a different *kind* of deal entirely: not a
   discounted product, but things like "Up to £120 Gift Card with
   Qualifying MacBook or iPad Purchase". These get flagged separately
@@ -304,6 +314,20 @@ Adjust the `max_price`/`min_discount_percent` pairs any time Apple's
 pricing shifts again, or if you decide you only care about one tier —
 just delete the other category's object from the array.
 
+Worth knowing: because `min_discount_percent: 1` and `max_price` are
+still combined with OR (see "How it works" above), a listing with a
+*trivial* discount well above `max_price` — say £745 marked down 1%
+from a £750 "was" price, nowhere near the £580 ceiling — would still
+get flagged on the discount rule alone, which is the "token discount on
+an overpriced listing" failure mode this whole change was meant to
+avoid on the price side. It's a real edge case in the logic, not just
+theoretical, but checking current live listings on `/tag/ipad` found
+zero with any "was" price at all, so it isn't actually firing today.
+Tightening this would mean making the discount rule price-aware only
+for these categories, which is a bigger change than "any discount
+counts" — left alone for now, flagged here so it isn't a surprise if it
+ever does trigger.
+
 ### Kitchenware
 
 `/tag/kitchen-appliances` is a genuinely broad category — coffee
@@ -346,6 +370,21 @@ with multiple prices). It errs toward under-alerting rather than
 spamming: if it can't confidently find a price, it just won't flag that
 listing. Always click through and check the actual retailer price
 before buying.
+
+`nearby_text()` (the function that walks up from a deal's link to find
+the text containing its price) used to stop climbing as soon as it hit
+any ancestor element whose text was over 40 characters — regardless of
+whether that text actually contained a price. Real hotukdeals titles
+are routinely 60–130+ characters on their own, so in practice this
+usually returned right at the title, one level before ever reaching the
+element that holds the price. Checked against live listings across two
+category pages, this was silently missing the price on roughly 90% of
+`/tag/ipad` listings and 93% of `/tag/laptop` listings — a bug that
+predates this iPad change and affects every category, not just iPad.
+Fixed by preferring the first ancestor containing "£" over merely being
+long, within the same 4-level climb limit as before (climbing further
+starts pulling in the shared container that wraps every deal on the
+page, which would mix in other listings' prices).
 
 ## Troubleshooting
 
