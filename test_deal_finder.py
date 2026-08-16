@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""
+Regression tests for deal_finder.py's parsing/evaluation logic.
+
+Built from hand-crafted HTML/text fixtures rather than saved real hotukdeals
+pages — this environment has no outbound access to hotukdeals.com (blocked
+by sandbox egress policy), so nothing here is a live-markup validation.
+What it does guard is the thing that's actually broken this project twice
+before: silent regressions in the parsing/matching/state logic itself
+(nearby_text's ancestor climbing, the was-price regex, keyword filtering,
+gem eligibility rules, seen-URL bookkeeping) as the code keeps changing.
+Run with:  python -m unittest test_deal_finder.py -v
+"""
+
+import json
+import unittest
+from unittest import mock
+
+from bs4 import BeautifulSoup
+
+import deal_finder as df
+
+
+def _live_category(name):
+    """Loads a category's real, current config straight out of
+    watch_categories.json, so keyword-audit regression tests can never
+    silently drift out of sync with what's actually shipped."""
+    with open(df.CATEGORIES_FILE, "r", encoding="utf-8") as f:
+        categories = json.load(f)
+    for category in categories:
+        if category["name"] == name:
+            return category
+    raise AssertionError(f"No category named {name!r} in {df.CATEGORIES_FILE}")
+
+
+class ExtractPricesTests(unittest.TestCase):
+    def test_current_price_only(self):
+        current, original = df.extract_prices("Great Laptop 16GB RAM now £399.99 at Currys")
+        self.assertEqual(current, 399.99)
+        self.assertIsNone(original)
+
+    def test_was_price_detected(self):
+        current, original = df.extract_prices("iPad now £334.00, was £429.00 at Argos")
+        self.assertEqual(current, 334.00)
+        self.assertEqual(original, 429.00)
+
+    def test_rrp_synonym_for_was(self):
+        current, original = df.extract_prices("Kettle £15.00 RRP £25.00")
+        self.assertEqual(current, 15.00)
+        self.assertEqual(original, 25.00)
+
+    def test_no_price_found(self):
+        current, original = df.extract_prices("Sign up for our newsletter for exclusive offers")
+        self.assertIsNone(current)
+        self.assertIsNone(original)
+
+    def test_comma_thousands_separator(self):
+        current, original = df.extract_prices("MacBook Pro £1,249.99 was £1,499.00")
+        self.assertEqual(current, 1249.99)
+        self.assertEqual(original, 1499.00)
+
+    def test_current_price_excludes_was_price_from_minimum(self):
+        # Regression: if the "was" price happens to be the smaller number
+        # textually, extract_prices must still not pick it as "current".
+        current, original = df.extract_prices("Bundle deal: item was £50.00 now £120.00")
+        self.assertEqual(original, 50.00)
+        self.assertEqual(current, 120.00)
+
+
+class ExtractTemperatureTests(unittest.TestCase):
+    def test_positive_temperature(self):
+        self.assertEqual(df.extract_temperature("iPad Air 11\" M4 748° hot deal at John Lewis"), 748)
+
+    def test_temperature_with_thousands_separator(self):
+        self.assertEqual(df.extract_temperature("1,204° Massive TV deal"), 1204)
+
+    def test_negative_temperature(self):
+        self.assertEqual(df.extract_temperature("-12° Overpriced accessory bundle"), -12)
+
+    def test_no_temperature_present(self):
+        self.assertIsNone(df.extract_temperature("Just a title with no heat score at all"))
+
+    def test_no_degree_symbol_at_all(self):
+        self.assertIsNone(df.extract_temperature("Set the oven to 180 degrees for 20 minutes"))
+
+    def test_celsius_oven_temperature_not_mistaken_for_heat_score(self):
+        # A Kitchenware listing mentioning "roast at 180°C" must not be
+        # misread as a 180° community heat score.
+        self.assertIsNone(df.extract_temperature("Air fryer preheats to 180°C in 3 minutes"))
+
+    def test_fahrenheit_oven_temperature_not_mistaken_for_heat_score(self):
+        self.assertIsNone(df.extract_temperature("Bake at 350°F for best results"))
+
+
+class MatchesKeywordsTests(unittest.TestCase):
+    def test_exclude_takes_priority_over_include(self):
+        self.assertFalse(df.matches_keywords(
+            "Refurbished 16GB Laptop", include_keywords=["16gb"], exclude_keywords=["refurbished"]))
+
+    def test_include_required_when_present(self):
+        self.assertFalse(df.matches_keywords(
+            "8GB Laptop Deal", include_keywords=["16gb"], exclude_keywords=[]))
+        self.assertTrue(df.matches_keywords(
+            "16GB Laptop Deal", include_keywords=["16gb"], exclude_keywords=[]))
+
+    def test_case_insensitive(self):
+        self.assertTrue(df.matches_keywords(
+            "iPad AIR deal", include_keywords=["ipad air"], exclude_keywords=[]))
+
+    def test_empty_include_list_matches_everything(self):
+        self.assertTrue(df.matches_keywords("Anything at all", include_keywords=[], exclude_keywords=[]))
+
+    def test_kitchenware_regression_cleaning_spray_excluded(self):
+        # The actual live bug: a £1.27 cleaning spray cleared Kitchenware's
+        # price bar because nothing excluded non-appliance accessories.
+        exclude = ["ice cream", "cleaner", "cleaning", "descaler", "replacement", "spare part", "spare parts"]
+        self.assertFalse(df.matches_keywords(
+            "Elbow Grease Air Fryer Cleaner Spray", include_keywords=[], exclude_keywords=exclude))
+
+    def test_laptop_accessory_audit_regression(self):
+        # Same failure mode, audited into the Laptop for Dad category: a
+        # cheap 16GB USB stick or RAM kit must not slip through just because
+        # it mentions "16GB". Uses the real, current config (see
+        # _live_category) so this can't silently drift from what's shipped.
+        cat = _live_category("Laptop for Dad")
+        for bogus_title in [
+            "SanDisk 16GB USB Flash Drive",
+            "Crucial 16GB DDR4 RAM Kit for Laptops",
+            "Kingston 16GB SD Card Class 10",
+        ]:
+            self.assertFalse(
+                df.matches_keywords(bogus_title, cat["include_keywords"], cat["exclude_keywords"]),
+                msg=f"{bogus_title!r} should have been excluded as an accessory, not a laptop",
+            )
+
+    def test_laptop_real_spec_wording_is_not_excluded(self):
+        # The bug this guards against actually shipped once during this
+        # project's own development: an earlier accessory-exclusion pass
+        # added bare "ram"/"ssd"/"usb"/"hard drive" to Laptop for Dad's
+        # exclude_keywords, which would have silently rejected nearly every
+        # real laptop deal — their titles almost universally describe their
+        # own spec as "16GB RAM", "512GB SSD", "USB-C ports" etc. Caught via
+        # an integration smoke test before shipping, not by a unit test at
+        # the time — this locks it down going forward so a future keyword
+        # tweak can't reintroduce the same self-defeating collision.
+        cat = _live_category("Laptop for Dad")
+        for real_title in [
+            "Dell Inspiron 15, Intel i5, 16GB RAM, 512GB SSD - £399.99",
+            "Lenovo IdeaPad 3 16GB RAM 1TB Hard Drive Laptop, was £549 now £399",
+            "HP Laptop 16GB RAM, 2x USB-C, 1x USB-A, now £429.99",
+        ]:
+            self.assertTrue(
+                df.matches_keywords(real_title, cat["include_keywords"], cat["exclude_keywords"]),
+                msg=f"{real_title!r} is a genuine laptop deal and should NOT have been excluded",
+            )
+
+
+class EvaluateDealTests(unittest.TestCase):
+    def setUp(self):
+        self.category = {
+            "currency": "£", "max_price": 50, "min_discount_percent": 30,
+        }
+
+    def test_cheap_outright_qualifies(self):
+        reasons = df.evaluate_deal("Kettle", 40.0, None, None, self.category)
+        self.assertTrue(any("cheap" in r for r in reasons))
+
+    def test_above_max_price_no_discount_does_not_qualify(self):
+        reasons = df.evaluate_deal("Kettle", 60.0, None, None, self.category)
+        self.assertEqual(reasons, [])
+
+    def test_discount_qualifies_even_above_max_price(self):
+        reasons = df.evaluate_deal("Coffee Machine", 90.0, 150.0, None, self.category)
+        self.assertTrue(any("% off" in r for r in reasons))
+
+    def test_discount_below_threshold_does_not_qualify(self):
+        reasons = df.evaluate_deal("Coffee Machine", 140.0, 150.0, None, self.category)
+        self.assertEqual(reasons, [])
+
+    def test_hot_temperature_qualifies_on_its_own(self):
+        cat = dict(self.category, max_price=1, min_discount_percent=101)  # both unreachable
+        reasons = df.evaluate_deal("Trending Item", 999.0, None, 800, cat)
+        self.assertTrue(any("hot deal" in r for r in reasons))
+
+    def test_temperature_below_default_threshold_does_not_qualify_alone(self):
+        cat = dict(self.category, max_price=1, min_discount_percent=101)
+        reasons = df.evaluate_deal("Lukewarm Item", 999.0, None, 50, cat)
+        self.assertEqual(reasons, [])
+
+    def test_category_can_override_min_temperature(self):
+        cat = dict(self.category, max_price=1, min_discount_percent=101, min_temperature=100)
+        reasons = df.evaluate_deal("Item", 999.0, None, 150, cat)
+        self.assertTrue(any("hot deal" in r for r in reasons))
+
+    def test_category_can_disable_temperature_signal(self):
+        cat = dict(self.category, max_price=1, min_discount_percent=101, min_temperature=999999)
+        reasons = df.evaluate_deal("Item", 999.0, None, 5000, cat)
+        self.assertEqual(reasons, [])
+
+
+class NearbyTextTests(unittest.TestCase):
+    def _anchor_in(self, html_str):
+        soup = BeautifulSoup(html_str, "html.parser")
+        return soup.find("a")
+
+    def test_prefers_first_ancestor_containing_price_over_merely_long_text(self):
+        html_str = """
+        <div>
+          <div>
+            <a href="/deals/thing-123">A moderately long deal title that exceeds forty characters easily</a>
+          </div>
+          <div class="price-row">now £399.99, was £499.99</div>
+        </div>
+        """
+        anchor = self._anchor_in(html_str)
+        text = df.nearby_text(anchor)
+        self.assertIn("£399.99", text)
+
+    def test_falls_back_to_longest_text_when_no_price_within_climb_limit(self):
+        html_str = "<div><a href='/deals/thing-123'>A moderately long deal title with no price nearby at all</a></div>"
+        anchor = self._anchor_in(html_str)
+        text = df.nearby_text(anchor)
+        self.assertIn("moderately long deal title", text)
+
+
+class FindDealLinksTests(unittest.TestCase):
+    def test_finds_deal_links_and_dedupes_exact_duplicate_hrefs(self):
+        html_str = """
+        <html><body>
+          <a href="/deals/laptop-deal-123">16GB RAM Laptop, now £399.99</a>
+          <a href="/deals/laptop-deal-123">16GB RAM Laptop, now £399.99</a>
+          <a href="/vote/up/123">+</a>
+          <a href="/deals/tv-deal-456">Huge 65 inch TV now on sale today</a>
+        </body></html>
+        """
+        soup = BeautifulSoup(html_str, "html.parser")
+        links = df.find_deal_links(soup, "https://www.hotukdeals.com/tag/laptop")
+        urls = {link["url"] for link in links}
+        self.assertIn("https://www.hotukdeals.com/deals/laptop-deal-123", urls)
+        self.assertIn("https://www.hotukdeals.com/deals/tv-deal-456", urls)
+        # Exact duplicate href collapses to one entry; the non-"/deals/"
+        # vote link is skipped entirely.
+        self.assertEqual(len(links), 2)
+
+    def test_skips_icon_only_short_links(self):
+        html_str = '<a href="/deals/x-1">up</a>'
+        soup = BeautifulSoup(html_str, "html.parser")
+        links = df.find_deal_links(soup, "https://www.hotukdeals.com/tag/laptop")
+        self.assertEqual(links, [])
+
+
+class SeenUrlsOrderingTests(unittest.TestCase):
+    """Regression test for the seen_urls trimming bug: the old code kept
+    `list(seen)[-MAX_SEEN_PER_CATEGORY:]` where `seen` was a set, and set
+    iteration order isn't insertion order, so that trim evicted an
+    effectively arbitrary selection rather than the oldest entries. This
+    drives process_category end-to-end (mocking the network) to confirm the
+    fix: after processing more URLs than the cap, the state that survives is
+    exactly the most-recently-seen ones, in order."""
+
+    def test_trimming_keeps_most_recently_seen_urls_in_order(self):
+        old_cap = df.MAX_SEEN_PER_CATEGORY
+        df.MAX_SEEN_PER_CATEGORY = 3
+        try:
+            pre_existing = ["https://www.hotukdeals.com/deals/old-1",
+                             "https://www.hotukdeals.com/deals/old-2"]
+            state = {"Test Category": {"seen_urls": list(pre_existing)}}
+            category = {
+                "name": "Test Category",
+                "source_url": "https://www.hotukdeals.com/tag/test",
+                "include_keywords": [], "exclude_keywords": [],
+                "max_price": 0, "min_discount_percent": 101,
+                "min_temperature": 999999, "currency": "£",
+            }
+            html_str = "".join(
+                f'<a href="/deals/new-{i}">A new listing title long enough to pass the length check {i}</a>'
+                for i in range(4)
+            )
+            fake_response = mock.Mock(text=f"<html><body>{html_str}</body></html>")
+            fake_response.raise_for_status = mock.Mock()
+
+            with mock.patch.object(df.requests, "get", return_value=fake_response):
+                df.process_category(category, state, all_gems=[])
+
+            # Cap is 3: the 2 pre-existing plus 4 new = 6 candidates, so only
+            # the 3 most recently appended should remain, in append order.
+            self.assertEqual(
+                state["Test Category"]["seen_urls"],
+                ["https://www.hotukdeals.com/deals/new-1",
+                 "https://www.hotukdeals.com/deals/new-2",
+                 "https://www.hotukdeals.com/deals/new-3"],
+            )
+        finally:
+            df.MAX_SEEN_PER_CATEGORY = old_cap
+
+
+if __name__ == "__main__":
+    unittest.main()
