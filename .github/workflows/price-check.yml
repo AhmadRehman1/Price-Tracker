@@ -30,6 +30,15 @@ on:
           runs; only applies when triggered manually with this checked.
         type: boolean
         default: false
+      probe_new_sources:
+        description: >-
+          Run probe_source.py against candidate new deal-site URLs instead
+          of the normal scan — gathers real link/markup evidence before
+          writing scraping logic for them. Sends no email, changes no
+          state, doesn't touch the real categories. See "Adding a new
+          source" in the README. Doesn't affect scheduled runs.
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -70,25 +79,42 @@ jobs:
             echo "It's ${hour}:00 in the UK, not one of 00/04/08/12/16/20 — this is the other DST offset's cron firing, skipping."
           fi
 
+      - name: Determine run mode
+        id: mode
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.probe_new_sources }}" = "true" ]; then
+            echo "probe=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "probe=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Python
-        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
+        if: steps.mode.outputs.probe == 'true' || github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
+        if: steps.mode.outputs.probe == 'true' || github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
         run: pip install -r requirements.txt
 
+      - name: Probe candidate new sources
+        if: steps.mode.outputs.probe == 'true'
+        run: >
+          python probe_source.py
+          https://www.latestdeals.co.uk/
+          https://forums.moneysavingexpert.com/
+          https://www.vouchercodes.co.uk/
+
       - name: Cache Playwright browsers
-        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
+        if: steps.mode.outputs.probe == 'false' && (github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true')
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
 
       - name: Install Playwright Chromium
-        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
+        if: steps.mode.outputs.probe == 'false' && (github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true')
         # continue-on-error is deliberate: retailer price verification is a
         # bonus signal on top of the core price/discount scanning, not a
         # dependency of it (see retailer_price.py's broad exception
@@ -99,15 +125,15 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Run tests
-        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
-        run: python -m unittest test_deal_finder test_retailer_price -v
+        if: steps.mode.outputs.probe == 'false' && (github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true')
+        run: python -m unittest test_deal_finder test_retailer_price test_probe_source -v
 
       - name: Run deal finder
-        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
+        if: steps.mode.outputs.probe == 'false' && (github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true')
         run: python deal_finder.py
 
       - name: Commit updated state
-        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
+        if: steps.mode.outputs.probe == 'false' && (github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true')
         uses: stefanzweifel/git-auto-commit-action@v7
         with:
           commit_message: "Update price state [skip ci]"

@@ -711,6 +711,57 @@ has a `/tag/<category>` page for most product types (e.g.
 same way for anything without a dedicated tag — both use the same link
 pattern the scanner looks for, so no code changes are needed.
 
+### Adding a new source (beyond hotukdeals)
+
+2026-08-17: requested explicitly — "are there no similar websites we
+can also use" — to increase the odds of catching deals, since a single
+site only has so much inventory. Real UK candidates: **LatestDeals.co.uk**
+(closest actual analog — same community-voted-deal model as hotukdeals),
+**MoneySavingExpert's Deals forum** (active, but an old-style forum
+layout with prices in free-text posts, messier to parse reliably than
+a deal-card site), and **VoucherCodes.co.uk** (weaker fit — mostly
+discount codes, not the kind of product deals this tool is built
+around, included anyway per "as many as possible").
+
+**Why this can't be built the way everything else in this project
+was**: every fix that turned out wrong earlier (`TEMPERATURE_RE`, the
+Laptop keyword bug) was still built on a working, already-verified
+fetch pipeline — testable locally, or fixable from a live run's log
+within the same session. A brand-new site is different: zero visibility
+into its URL structure or markup exists until code actually runs
+against it, and this project's dev environment can't reach any of
+these three candidates to check first (confirmed — same strict egress
+allowlist that blocks hotukdeals.com directly blocks
+latestdeals.co.uk, forums.moneysavingexpert.com, and
+vouchercodes.co.uk too; not a hotukdeals-specific rule). Guessing full
+scraping logic for three unknown sites at once would be the same
+mistake that shipped `TEMPERATURE_RE` broken, three times over.
+
+**So this is being done in two phases, evidence first:**
+
+1. **Probe** (`probe_source.py`) — fetches a URL and reports what's
+   actually there: counts of candidate deal-link patterns
+   (`/deals/`, `/deal/`, `/showthread.php`, etc. — a starting guess
+   list, not assumed correct), sample real hrefs/text for whichever
+   pattern has the most hits, and a fallback "most common first path
+   segment on the page" signal that works even when every guessed
+   pattern misses entirely. Changes nothing, sends no email, doesn't
+   touch `watch_categories.json` or `deal_state.json` — purely
+   diagnostic, run via the workflow's `probe_new_sources` checkbox
+   (Actions tab → Run workflow) or directly with
+   `python probe_source.py <url> [<url> ...]`. `test_probe_source.py`
+   covers its one piece of real logic (resolving relative vs. absolute
+   vs. off-site hrefs to a path segment) against synthetic HTML — the
+   probe itself has nothing further to unit-test, since its entire job
+   is reporting on markup nobody's seen yet.
+2. **Real scraping logic** — written per-source once the probe's output
+   shows what's actually on the page, the same "fix from evidence, not
+   a second guess" discipline that fixed `TEMPERATURE_RE`'s and the
+   Laptop category's real bugs. Not written yet as of this section —
+   check the probe's first live run output (Actions run history, or
+   ask an AI assistant to read it) for what's actually there before
+   assuming any of the above candidate patterns turned out to be right.
+
 ### A note on accuracy
 
 This reads titles/descriptions written by hotukdeals community members,
