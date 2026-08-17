@@ -9,11 +9,15 @@ by the hotukdeals community (its "temperature" heat score) — see
 "Community-hot deals" below — though as of 2026-08-17 that signal is
 confirmed not actually working yet (the data isn't in the page hotukdeals
 sends back to a plain request), so in practice it's price/discount rules
-doing all the work for now.
+doing all the work for now. Each flagged gem also gets its retailer's own
+live price checked against what hotukdeals claims, via a real headless
+browser — see "Retailer price verification".
 
 Runs free on GitHub Actions every 4 hours, UK time (00:00, 04:00, 08:00,
 12:00, 16:00, 20:00) — no server, no laptop that has to stay on — and
-emails you via `notify.py`.
+emails you via `notify.py`. ("Free" with one optional exception — see
+"Retailer price verification" for the one piece of this project with any
+real, if likely small, recurring cost, and it's off unless you turn it on.)
 
 > Earlier versions of this repo also had `check_prices.py`, a single-product
 > URL watcher. It was never used (`products.json` stayed empty the whole
@@ -57,6 +61,11 @@ the bottom → **Change visibility** → **Make private**.
    - `SMTP_USERNAME` — the email address you're sending from
    - `SMTP_PASSWORD` — the app password from step 1 (not your normal password)
    - `ALERT_EMAIL_TO` — the address you want alerts sent to (can be the same one)
+
+   Optional sixth secret, `SCRAPER_API_KEY` — only needed if you want the
+   retailer price-verification fallback described in "Retailer price
+   verification" below; skip it for now, nothing else needs it and it's
+   easy to add later.
 
 4. **Check `watch_categories.json`** — it ships with a starting set of
    categories (see below); edit thresholds or add your own before or after
@@ -340,6 +349,37 @@ to fix the temperature signal above, that's a narrower, legitimate ask
 is actually blocking this project) — a real option, just a separate
 decision from "add stealth infrastructure."
 
+Asked directly whether to build nothing, a plain (non-stealth,
+non-proxy) browser test, or the full retailer price cross-check — the
+answer was the full version, so that's what "Retailer price
+verification" above is. One correction to the reasoning above, made
+before building it rather than after: the "not free at real usage"
+concern assumed bulk scraping. This feature only ever runs for gems
+that *already* qualified — a handful a week, not every listing on a
+page — which is low enough volume to plausibly stay inside most
+scraping APIs' permanently-free tier. So `SCRAPER_API_KEY` is wired up
+as a real, working fallback, just still opt-in: "likely free at this
+volume" isn't the same guarantee as "free," and it's still the one
+piece of this project with any dependency on a third party's pricing
+page not changing.
+
+The stealth half of this is worth being honest about on its own terms,
+separate from the cost question: `playwright-stealth` patching
+`navigator.webdriver` and friends is a deliberate attempt to make
+automated access look human to a site that's trying to tell the
+difference — a materially different posture than the plain, honest
+`requests` calls this project makes everywhere else, chosen here
+because the retailer-blocking problem is real (unlike hotukdeals') and
+already-established (the 403s were confirmed by direct testing, not
+assumed). Fetching a retailer's *public product page* — the same page
+anyone can open in a browser, at a low, human-scale request rate,
+triggered only for deals a person would plausibly click through to
+anyway — sits closer to "browsing with extra steps" than anything
+adversarial. Still a real line crossed from "polite scraping," not a
+free pass — if that trade-off looks different in hindsight, exclude
+_deal_finder.py_'s retailer-price call by unsetting or removing it; the
+core scanner works exactly the same without it.
+
 ### Retailer links
 
 hotukdeals' own "Get deal" button has no static link in the page HTML —
@@ -388,10 +428,101 @@ ever tripping an alert. `check_scanner_health()` now also fires if
 break), folded into the same `Deal finder health check failed` email
 rather than a new one.
 
-One thing this does *not* change: prices themselves are still parsed
-from hotukdeals' community-written text (see "A note on accuracy"
-below) — only the link destination is now the real retailer, not the
-accuracy of the price shown in the email.
+On its own, this only changes the link destination — prices are still
+parsed from hotukdeals' community-written text (see "A note on
+accuracy" below), not verified. "Retailer price verification" below is
+what closes that gap, for gems where it can.
+
+### Retailer price verification
+
+Resolving the retailer link is half of a real fix for the accuracy
+problem above — the other half, added 2026-08-17, is actually reading
+what the retailer is charging *right now* and comparing it to what
+hotukdeals' community-submitted "was"/"now" prices claim. This was the
+"Expansionist" advisor's idea from the 2026-08-15 council session
+(`council-report-2026-08-15.html`), picked back up once the reliability
+groundwork from that session had actually shipped.
+
+**Why a real browser, not `requests`.** Direct `requests` calls to
+Currys, Argos, and AO.com return `403 Forbidden` (confirmed by testing
+all three directly — see "Retailer links" above); John Lewis times out.
+A real headless browser (Playwright) has a genuinely different network
+fingerprint — real TLS/HTTP2 handshake, real JS execution, no
+`python-requests` User-Agent — which clears some of that without any
+deception beyond "using an actual browser." `playwright-stealth` goes
+further, patching known automation tells (`navigator.webdriver`, etc.)
+for sites checking more than the naive stuff. Both free, no proxy
+involved — see "2026-08-17: workaround discussion" below for why this
+stops short of a paid proxy/scraping service by default.
+
+**How the price gets read once the page loads**, in reliability order:
+1. **schema.org JSON-LD** (`<script type="application/ld+json">`,
+   `Product`/`Offer`). The most reliable signal specifically because
+   it's retailer-agnostic — most UK e-commerce sites embed this for
+   Google Shopping/rich snippets regardless of their page's actual
+   layout, so it doesn't need per-retailer tuning.
+2. **Open Graph** product-price meta tags — a second, also
+   retailer-agnostic fallback.
+3. **A generic "£ near a price-ish class/id" regex** — the least
+   reliable of the three, genuinely retailer-specific, used only when
+   neither structured-data signal is present.
+
+All three (`extract_price_from_json_ld`/`_opengraph`/
+`_markup_heuristic` in `retailer_price.py`) are covered by
+`test_retailer_price.py` against hand-crafted fixtures modelling real
+schema.org/Open Graph shapes — but, same caveat as `TEMPERATURE_RE`:
+this project's dev environment can't reach Currys/Argos/AO.com/etc. to
+check any of this against an actual retailer page. The fixtures
+validate the extraction *logic*; whether real pages actually match one
+of these three shapes is confirmed by the run log, not assumed. Watch
+for `retailer's live price (...)` vs `couldn't verify retailer's live
+price` lines after this ships.
+
+Worth separating what actually got verified before shipping from what
+didn't, rather than lumping it all under one caveat: the *mechanics* —
+launching a stealth-patched headless Chromium, rendering content, and
+running the three extractors against it — were verified locally against
+synthetic rendered HTML (this dev environment has its own pre-installed
+Chromium for tooling purposes, unrelated to hotukdeals/retailer access,
+which was enough to confirm the pipeline wires together and runs
+without crashing). What specifically *wasn't* checked is whether real
+Currys/Argos/AO.com/John Lewis pages actually carry JSON-LD, Open
+Graph, or matching class names in practice, and whether Playwright
+alone gets past their blocking at all — that part is genuinely unknown
+until the first live gem with a resolved retailer link comes through.
+
+**What you actually see**: for a gem where the check succeeded, the
+email gets an extra line — "retailer price confirmed: £X" (within 3%,
+absorbing rounding/VAT-display noise), "retailer's live price is
+higher than shown: £X" (amber — the one worth double-checking before
+buying, since it means hotukdeals' price may be stale), or "retailer's
+live price is even lower: £X" (better than advertised). No note at all
+means the check couldn't get a price — never treated as a discrepancy,
+just silently unverified, same "under-alert rather than mislead"
+philosophy as the rest of this project.
+
+**Failure isolation**: this only ever runs for gems that already
+qualified via the existing price/discount/temperature rules — not bulk
+scraping every listing — and every failure mode (missing Playwright
+install, browser crash, navigation timeout, nothing extractable) is
+caught broadly and degrades to no note, never blocks a gem from being
+flagged or emailed. The CI step that installs Chromium
+(`Install Playwright Chromium` in the workflow) runs with
+`continue-on-error: true` for the same reason: this is a bonus signal
+layered on top of the core scanner, not a dependency of it.
+
+**Optional `SCRAPER_API_KEY` fallback**: if a retailer's blocking is
+actually IP-range-based rather than fingerprint-based, no browser
+fingerprint fixes that from the same IP — Playwright alone won't get
+past it regardless of how well it's disguised. `retailer_price.py`
+falls back to [ScraperAPI](https://www.scraperapi.com/) (their
+`render=true` mode, which runs the page through their own headless
+browser + proxy pool) only if `SCRAPER_API_KEY` is set as a repo
+secret; unset, it's a silent no-op, not an error — the feature works
+without it, just with lower coverage on the hardest sites. Deliberately
+*not* wired up by default: this is the one piece of this project with
+a real (if likely small — see below) recurring cost, so it's opt-in
+rather than assumed.
 
 ### watch_categories.json
 
@@ -647,3 +778,13 @@ for its actual listing.
   categories still get checked either way. Double check you used
   an **app password**, not your normal account password — most providers
   reject plain passwords for SMTP.
+- **Gems never show a retailer price note**: check the run log for
+  `couldn't verify retailer's live price` vs no mention at all (the check
+  only runs for gems with a resolved retailer link in the first place —
+  see "Retailer links"). If the `Install Playwright Chromium` step failed
+  (it's allowed to, via `continue-on-error`, specifically so this never
+  blocks the core scan — see "Retailer price verification"), that alone
+  explains it; check that step's own log for why the install failed. If
+  the install succeeded but pages still can't be read, that retailer is
+  probably blocking on more than Playwright + stealth can clear — the
+  optional `SCRAPER_API_KEY` fallback is the next thing to try.

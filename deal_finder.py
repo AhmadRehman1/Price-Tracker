@@ -30,6 +30,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from notify import send_email
+from retailer_price import compare_to_retailer_price, get_retailer_price
 
 CATEGORIES_FILE = "watch_categories.json"
 STATE_FILE = "deal_state.json"
@@ -258,7 +259,7 @@ def resolve_retailer_link(deal_url):
 
 
 def build_gem_entry(category_name, title, url, current_price, original_price, temperature, reasons,
-                     currency, retailer_url=None, retailer_name=None):
+                     currency, retailer_url=None, retailer_name=None, retailer_price_note=None):
     price_str = f"{currency}{current_price:.2f}" if current_price is not None else "price unclear"
     discount_pct = None
     original_price_str = None
@@ -282,6 +283,9 @@ def build_gem_entry(category_name, title, url, current_price, original_price, te
         "link_url": retailer_url or url,
         "retailer_name": retailer_name,
         "retailer_resolved": retailer_url is not None,
+        # None whenever the retailer's live price couldn't be fetched or
+        # extracted — never treated as a discrepancy, just "unverified".
+        "retailer_price_note": retailer_price_note,
     }
 
 
@@ -387,9 +391,29 @@ def process_category(category, state, all_gems):
                 print(f"      -> retailer link resolved: {retailer_name or '?'} ({retailer_url[:80]})")
             else:
                 print(f"      -> couldn't resolve a retailer link, linking to hotukdeals instead")
+
+            retailer_price_note = None
+            if retailer_url:
+                # Only ever attempted for gems that already qualified — this
+                # is deliberately not a bulk-scraping feature. A failure
+                # here (missing Playwright install, browser/network error,
+                # nothing extractable from the page) degrades to "no note"
+                # and never affects whether the gem gets flagged or emailed.
+                try:
+                    retailer_price, price_source = get_retailer_price(retailer_url)
+                except Exception as e:
+                    print(f"      -> retailer price check crashed ({type(e).__name__}: {e}), skipping")
+                    retailer_price, price_source = None, None
+                if retailer_price is not None:
+                    print(f"      -> retailer's live price ({price_source}): {category['currency']}{retailer_price:.2f}")
+                    retailer_price_note = compare_to_retailer_price(current_price, retailer_price)
+                else:
+                    print(f"      -> couldn't verify retailer's live price")
+
             all_gems.append(build_gem_entry(
                 name, deal["title"], deal["url"], current_price, original_price, temperature, reasons,
                 category["currency"], retailer_url=retailer_url, retailer_name=retailer_name,
+                retailer_price_note=retailer_price_note,
             ))
             new_gems += 1
 
@@ -473,6 +497,8 @@ def _render_text_digest(by_category, total, timestamp):
             if gem["temperature"] is not None:
                 lines.append(f"   {gem['temperature']:g}° community heat")
             lines.append(f"   {'; '.join(gem['reasons'])}")
+            if gem["retailer_price_note"]:
+                lines.append(f"   {gem['retailer_price_note']}")
             lines.append(f"   {gem['link_url']}")
             lines.append("")
         lines.append("")
@@ -533,6 +559,22 @@ def _retailer_tag_html(gem):
     )
 
 
+def _retailer_price_note_html(gem):
+    """Small line noting how the retailer's own live price compared to
+    hotukdeals' claimed price — only rendered when retailer_price_note is
+    set (i.e. the check actually ran and found something to say). Amber for
+    "higher than shown" (the discrepancy worth double-checking before
+    buying), teal for "confirmed" or "even lower" (good news either way)."""
+    note = gem["retailer_price_note"]
+    if not note:
+        return ""
+    color = ACCENT if "higher" in note else DISCOUNT_TEXT
+    return (
+        f'<div style="font-size:12px;color:{color};margin-top:5px;'
+        f'font-weight:600;font-family:{FONT_STACK};">{html.escape(note)}</div>'
+    )
+
+
 def _gem_card_html(gem):
     title = html.escape(gem["title"])
     reasons = html.escape("; ".join(gem["reasons"]))
@@ -546,6 +588,7 @@ def _gem_card_html(gem):
           <div style="font-size:15px;font-weight:600;color:{TEXT_PRIMARY};line-height:1.45;font-family:{FONT_STACK};">{title}</div>
           <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>{_price_block_html(gem)}</tr></table>
           <div style="font-size:12px;color:{TEXT_SECONDARY};margin-top:9px;font-family:{FONT_STACK};">{reasons}</div>
+          {_retailer_price_note_html(gem)}
           {_cta_button_html(gem['link_url'], label=cta_label)}
         </td></tr>
       </table>
@@ -575,6 +618,7 @@ def _hero_html(top_gem):
           <div style="font-size:17px;font-weight:700;color:{TEXT_PRIMARY};line-height:1.4;font-family:{FONT_STACK};">{title}</div>
           <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>{_price_block_html(top_gem)}</tr></table>
           <div style="font-size:12px;color:{TEXT_SECONDARY};margin-top:9px;font-family:{FONT_STACK};">{reasons}</div>
+          {_retailer_price_note_html(top_gem)}
           {_cta_button_html(top_gem['link_url'], label=cta_label)}
         </td></tr>
       </table>
