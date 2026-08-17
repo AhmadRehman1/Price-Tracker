@@ -711,6 +711,45 @@ has a `/tag/<category>` page for most product types (e.g.
 same way for anything without a dedicated tag — both use the same link
 pattern the scanner looks for, so no code changes are needed.
 
+### 2026-08-17: broadening for volume — 8 new categories
+
+Requested explicitly: "I genuinely want like at least 50 new deals."
+The 5 original categories are all deliberately narrow, personally-
+curated ("Laptop for Dad" specifically, iPad specifically) — that
+design was right for its purpose, but it structurally caps how much
+volume is possible, independent of anything else tuned this session.
+Added 8 broad, generic categories on the same already-proven hotukdeals
+pipeline (no new scraping risk — same fetch/parse/evaluate code path
+verified across 30+ live runs, just pointed at more tag pages):
+**Gaming**, **TVs**, **Headphones & Speakers**, **Toys & Games**,
+**Home & Garden**, **Mobile Phones**, **Health & Beauty**, **Clothing
+& Footwear** — 13 categories total now, each with its own
+price/discount thresholds set to a reasonable-but-loose first pass
+(e.g. 25-40% discount, price ceilings scaled to what "cheap" means for
+that product type), same accessory-exclusion pattern as
+Laptop/iPad/Kitchenware where an obvious false-positive risk existed
+(phone cases for Mobile Phones, wall mounts for TVs, etc.).
+
+**Honest caveat**: the `/tag/<category>` slugs for the 5 new-to-this-
+project categories (`gaming`, `tv`, `headphones` was already confirmed
+working via the README's own earlier example, `toys`, `home-garden`,
+`mobile-phones`, `health-beauty`, `clothing`) are best-effort guesses
+based on general familiarity with hotukdeals' taxonomy, not confirmed
+against the live site the way the original 5 categories' URLs were.
+Unlike `TEMPERATURE_RE` or a brand-new site's markup, though, a wrong
+slug here is **already self-diagnosing**: `check_scanner_health()`
+(see "Health checks" above) fires a `Deal finder health check failed`
+email naming exactly which category returned too few listings or
+failed to fetch — so a bad guess surfaces on the very next run instead
+of silently doing nothing, the same safety net that already covers
+every category. Check the Actions run history / your inbox after this
+ships; fix any flagged slug the same way as any other health-check
+failure (paste the email to an AI assistant).
+
+Scan volume roughly triples (5 → 13 categories × 6 runs/day), still
+comfortably free-tier — see "Public or private repo?" above for the
+actual minutes math, which has headroom well past this.
+
 ### Adding a new source (beyond hotukdeals)
 
 2026-08-17: requested explicitly — "are there no similar websites we

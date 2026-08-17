@@ -100,10 +100,17 @@ jobs:
 
       - name: Probe candidate new sources
         if: steps.mode.outputs.probe == 'true'
+        # forums.moneysavingexpert.com/categories/spending-discounts is the
+        # actual candidate deals board — found from the first probe's
+        # /categories/ nav sample, not guessed. The homepage/root probes
+        # for the other two candidates are kept for now since they're both
+        # still blocked (LatestDeals: HTTP 202 empty body, likely a JS
+        # challenge; VoucherCodes: HTTP 403, Cloudflare) — nothing new to
+        # learn from re-probing those until a browser-based fetch is tried.
         run: >
           python probe_source.py
+          https://forums.moneysavingexpert.com/categories/spending-discounts
           https://www.latestdeals.co.uk/
-          https://forums.moneysavingexpert.com/
           https://www.vouchercodes.co.uk/
 
       - name: Cache Playwright browsers
