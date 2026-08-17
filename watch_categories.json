@@ -73,7 +73,7 @@
   },
   {
     "name": "Toys & Games",
-    "source_url": "https://www.hotukdeals.com/tag/toys",
+    "source_url": "https://www.hotukdeals.com/search?q=toys",
     "include_keywords": [],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
     "max_price": 60,
@@ -82,7 +82,7 @@
   },
   {
     "name": "Home & Garden",
-    "source_url": "https://www.hotukdeals.com/tag/home-garden",
+    "source_url": "https://www.hotukdeals.com/search?q=home+garden",
     "include_keywords": [],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "spare part", "spare parts", "replacement"],
     "max_price": 100,
@@ -91,7 +91,7 @@
   },
   {
     "name": "Mobile Phones",
-    "source_url": "https://www.hotukdeals.com/tag/mobile-phones",
+    "source_url": "https://www.hotukdeals.com/search?q=mobile+phone",
     "include_keywords": [],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "screen protector", "charger", "charging cable", "sim only", "sim card"],
     "max_price": 400,

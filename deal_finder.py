@@ -325,7 +325,23 @@ def debug_temperature_markup(raw_html, max_snippets=5):
               "TEMPERATURE_RE expects.")
 
 
-def process_category(category, state, all_gems):
+# Retailer price verification is a real headless-browser launch per gem
+# (~5-20s each), which is fine at the volume this was built for — a
+# handful of gems a week. It stops being fine once volume is the explicit
+# goal: a single catch-up run across newly-added/loosened categories found
+# 38 gems and took 4+ minutes, almost entirely on sequential per-gem
+# browser launches. This caps it so a big run (or a miscalibrated
+# threshold letting through far more than expected) can't turn into an
+# unbounded run — gems beyond the cap still get found and emailed with
+# their price/discount/temperature reasons intact, they just skip the
+# extra retailer-price check, same as when Playwright itself is
+# unavailable. Budget is shared across all categories in a run, not
+# per-category, since categories are processed in sequence within the
+# same run's time budget.
+MAX_RETAILER_PRICE_CHECKS_PER_RUN = 20
+
+
+def process_category(category, state, all_gems, retailer_price_budget):
     name = category["name"]
     source_url = category["source_url"]
     print(f"Scanning: {name} ({source_url})")
@@ -393,12 +409,16 @@ def process_category(category, state, all_gems):
                 print(f"      -> couldn't resolve a retailer link, linking to hotukdeals instead")
 
             retailer_price_note = None
-            if retailer_url:
+            if retailer_url and retailer_price_budget["remaining"] <= 0:
+                print(f"      -> skipping retailer price check, run budget "
+                      f"({MAX_RETAILER_PRICE_CHECKS_PER_RUN}) already used up this run")
+            elif retailer_url:
                 # Only ever attempted for gems that already qualified — this
                 # is deliberately not a bulk-scraping feature. A failure
                 # here (missing Playwright install, browser/network error,
                 # nothing extractable from the page) degrades to "no note"
                 # and never affects whether the gem gets flagged or emailed.
+                retailer_price_budget["remaining"] -= 1
                 try:
                     retailer_price, price_source = get_retailer_price(retailer_url)
                 except Exception as e:
@@ -844,7 +864,8 @@ def main():
         return
 
     all_gems = []
-    health = [process_category(category, state, all_gems) for category in categories]
+    retailer_price_budget = {"remaining": MAX_RETAILER_PRICE_CHECKS_PER_RUN}
+    health = [process_category(category, state, all_gems, retailer_price_budget) for category in categories]
 
     save_json(STATE_FILE, state)
 
