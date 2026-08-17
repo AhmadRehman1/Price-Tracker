@@ -12,8 +12,11 @@ gem eligibility rules, seen-URL bookkeeping) as the code keeps changing.
 Run with:  python -m unittest test_deal_finder.py -v
 """
 
+import io
 import json
+import os
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 from bs4 import BeautifulSoup
@@ -247,6 +250,44 @@ class FindDealLinksTests(unittest.TestCase):
         soup = BeautifulSoup(html_str, "html.parser")
         links = df.find_deal_links(soup, "https://www.hotukdeals.com/tag/laptop")
         self.assertEqual(links, [])
+
+
+class DebugTemperatureMarkupTests(unittest.TestCase):
+    """The DEBUG_TEMPERATURE diagnostic must never affect normal runs (only
+    ever print) and must actually stay silent unless explicitly enabled,
+    since it's meant to be opt-in only for the one-off "why isn't
+    TEMPERATURE_RE matching" investigation."""
+
+    def setUp(self):
+        self._old_env = os.environ.pop("DEBUG_TEMPERATURE", None)
+
+    def tearDown(self):
+        if self._old_env is not None:
+            os.environ["DEBUG_TEMPERATURE"] = self._old_env
+        else:
+            os.environ.pop("DEBUG_TEMPERATURE", None)
+
+    def test_silent_by_default(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            df.debug_temperature_markup("<div>748&deg; deal <span>x</span></div>")
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_reports_count_and_snippets_when_enabled(self):
+        os.environ["DEBUG_TEMPERATURE"] = "1"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            df.debug_temperature_markup("<span class=\"vote-count\">748°</span>")
+        output = buf.getvalue()
+        self.assertIn("contains 1 '°'", output)
+        self.assertIn("vote-count", output)
+
+    def test_reports_when_no_degree_symbol_present(self):
+        os.environ["DEBUG_TEMPERATURE"] = "1"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            df.debug_temperature_markup("<div>no heat score markup here</div>")
+        self.assertIn("No '°' anywhere", buf.getvalue())
 
 
 class SeenUrlsOrderingTests(unittest.TestCase):
