@@ -290,6 +290,72 @@ class DebugTemperatureMarkupTests(unittest.TestCase):
         self.assertIn("No '°' anywhere", buf.getvalue())
 
 
+class RetailerPriceBudgetTests(unittest.TestCase):
+    """Regression coverage for the run-wide retailer-price-check budget:
+    added after a real run (38 gems across newly-broadened categories)
+    took 4+ minutes, almost entirely sequential per-gem browser launches.
+    A gem beyond the budget must still be found/flagged/emailed — only the
+    extra retailer-price check is skipped."""
+
+    def _category(self):
+        return {
+            "name": "Budget Test", "source_url": "https://www.hotukdeals.com/tag/test",
+            "include_keywords": [], "exclude_keywords": [],
+            "max_price": 999, "min_discount_percent": 101,
+            "min_temperature": 999999, "currency": "£",
+        }
+
+    def _fake_response(self, n):
+        html_str = "".join(
+            f'<a href="/deals/gem-{i}">A cheap gem listing title now £{i + 1}.00 long enough {i}</a>'
+            for i in range(n)
+        )
+        resp = mock.Mock(text=f"<html><body>{html_str}</body></html>")
+        resp.raise_for_status = mock.Mock()
+        return resp
+
+    def test_gems_beyond_budget_still_flagged_without_price_check(self):
+        state, all_gems = {}, []
+        budget = {"remaining": 1}
+        with mock.patch.object(df.requests, "get", return_value=self._fake_response(3)), \
+             mock.patch.object(df, "resolve_retailer_link", return_value=("https://retailer.example/x", "Retailer")), \
+             mock.patch.object(df, "get_retailer_price", return_value=(50.0, "playwright")) as mock_get_price:
+            df.process_category(self._category(), state, all_gems, budget)
+
+        self.assertEqual(len(all_gems), 3, "all 3 gems should still be found and flagged")
+        self.assertEqual(mock_get_price.call_count, 1, "only the budgeted gem should trigger a price check")
+        self.assertEqual(budget["remaining"], 0)
+        self.assertIsNotNone(all_gems[0]["retailer_price_note"])
+        self.assertIsNone(all_gems[1]["retailer_price_note"])
+        self.assertIsNone(all_gems[2]["retailer_price_note"])
+
+    def test_zero_budget_skips_every_price_check(self):
+        state, all_gems = {}, []
+        budget = {"remaining": 0}
+        with mock.patch.object(df.requests, "get", return_value=self._fake_response(2)), \
+             mock.patch.object(df, "resolve_retailer_link", return_value=("https://retailer.example/x", "Retailer")), \
+             mock.patch.object(df, "get_retailer_price") as mock_get_price:
+            df.process_category(self._category(), state, all_gems, budget)
+
+        self.assertEqual(len(all_gems), 2)
+        mock_get_price.assert_not_called()
+
+    def test_budget_shared_across_categories(self):
+        # main() creates one budget dict and threads it through every
+        # process_category call — this confirms the dict-based sharing
+        # actually decrements across two separate calls, not per-category.
+        state, all_gems = {}, []
+        budget = {"remaining": 1}
+        with mock.patch.object(df.requests, "get", return_value=self._fake_response(1)), \
+             mock.patch.object(df, "resolve_retailer_link", return_value=("https://retailer.example/x", "Retailer")), \
+             mock.patch.object(df, "get_retailer_price", return_value=(50.0, "playwright")) as mock_get_price:
+            df.process_category(self._category(), state, all_gems, budget)
+            df.process_category(dict(self._category(), name="Budget Test 2"), state, all_gems, budget)
+
+        self.assertEqual(mock_get_price.call_count, 1, "budget should be exhausted after the first category")
+        self.assertEqual(budget["remaining"], 0)
+
+
 class SeenUrlsOrderingTests(unittest.TestCase):
     """Regression test for the seen_urls trimming bug: the old code kept
     `list(seen)[-MAX_SEEN_PER_CATEGORY:]` where `seen` was a set, and set
@@ -321,7 +387,8 @@ class SeenUrlsOrderingTests(unittest.TestCase):
             fake_response.raise_for_status = mock.Mock()
 
             with mock.patch.object(df.requests, "get", return_value=fake_response):
-                df.process_category(category, state, all_gems=[])
+                df.process_category(category, state, all_gems=[],
+                                     retailer_price_budget={"remaining": df.MAX_RETAILER_PRICE_CHECKS_PER_RUN})
 
             # Cap is 3: the 2 pre-existing plus 4 new = 6 candidates, so only
             # the 3 most recently appended should remain, in append order.

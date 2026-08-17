@@ -711,6 +711,145 @@ has a `/tag/<category>` page for most product types (e.g.
 same way for anything without a dedicated tag — both use the same link
 pattern the scanner looks for, so no code changes are needed.
 
+### 2026-08-17: broadening for volume — 8 new categories
+
+Requested explicitly: "I genuinely want like at least 50 new deals."
+The 5 original categories are all deliberately narrow, personally-
+curated ("Laptop for Dad" specifically, iPad specifically) — that
+design was right for its purpose, but it structurally caps how much
+volume is possible, independent of anything else tuned this session.
+Added 8 broad, generic categories on the same already-proven hotukdeals
+pipeline (no new scraping risk — same fetch/parse/evaluate code path
+verified across 30+ live runs, just pointed at more tag pages):
+**Gaming**, **TVs**, **Headphones & Speakers**, **Toys & Games**,
+**Home & Garden**, **Mobile Phones**, **Health & Beauty**, **Clothing
+& Footwear** — 13 categories total now, each with its own
+price/discount thresholds set to a reasonable-but-loose first pass
+(e.g. 25-40% discount, price ceilings scaled to what "cheap" means for
+that product type), same accessory-exclusion pattern as
+Laptop/iPad/Kitchenware where an obvious false-positive risk existed
+(phone cases for Mobile Phones, wall mounts for TVs, etc.).
+
+**Honest caveat, and what actually happened**: the `/tag/<category>`
+slugs for the new categories were best-effort guesses, not confirmed
+against the live site — and the self-diagnosing safety net worked
+exactly as described: the very first live run's `check_scanner_health()`
+caught 3 wrong ones (`Toys & Games`, `Home & Garden`, `Mobile Phones`
+all returned 0 listings) via a real `Deal finder health check failed`
+email, not silent failure. Fixed by switching those 3 specifically to
+`/search?q=<term>` instead of a guessed tag slug — more reliable
+because it doesn't depend on knowing hotukdeals' exact tag taxonomy,
+same mechanism already documented in "Using it for other items" above.
+The other 5 new slugs (`gaming`, `tv`, `headphones`, `health-beauty`,
+`clothing`) were right on the first try.
+
+**Result, from that same first live run**: 38 hidden gems found in one
+run, across categories that had been averaging roughly 1 gem across
+several days before this change. Direct, measured validation that the
+volume bottleneck really was category breadth and threshold tightness,
+not something else — see "2026-08-17: retailer price checks vs. volume"
+below for what that same run also broke.
+
+Scan volume roughly triples (5 → 13 categories × 6 runs/day), still
+comfortably free-tier — see "Public or private repo?" above for the
+actual minutes math, which has headroom well past this.
+
+### 2026-08-17: retailer price checks vs. volume — a real bug and a real cap
+
+The 38-gem run above also surfaced two problems that only show up at
+actual volume, not in testing at the scale this was built and verified
+against.
+
+**A real correctness bug**: one gem's retailer-price note read
+`retailer's live price (playwright): £0.00` — Harvey Norman, resolved
+to `harveynorman.co.uk/?variant=...`, a broken/generic URL (a stray
+query param on the homepage, not a real product page). The markup
+heuristic (see "Retailer price verification" above) still matched
+*something* price-classed but unrelated on that page and reported it
+as a real £0 price — which `compare_to_retailer_price()` would have
+happily reported as "even lower!", actively misleading rather than
+just unhelpful. Fixed at the root: `_to_float()` in `retailer_price.py`
+now rejects non-positive results everywhere (no real product costs £0
+or less), so every extraction strategy is protected by one change
+rather than needing the same check repeated three times. Covered by
+`ToFloatSanityTests` in `test_retailer_price.py`, including the exact
+scenario (JSON-LD reporting £0, falling through to a valid Open Graph
+price instead of stopping at the bad one).
+
+**A real performance problem**: that same run took 4+ minutes, almost
+entirely on sequential per-gem Playwright browser launches (retailer
+price verification was built and tested at "a few gems a week" —
+volume was explicitly not the goal yet when it shipped). Added
+`MAX_RETAILER_PRICE_CHECKS_PER_RUN` (20) in `deal_finder.py`: a budget
+shared across the whole run (not per-category), decremented once per
+actual price check attempted. Gems beyond the budget still get found,
+flagged, and emailed with their price/discount/temperature reasons
+intact — they just skip the extra retailer-price note, the same
+degraded-but-working behavior as when Playwright itself is unavailable.
+Covered by `RetailerPriceBudgetTests` in `test_deal_finder.py`: gems
+beyond budget still flagged, zero budget skips every check, and the
+budget is confirmed shared across separate `process_category()` calls
+(as `main()` actually does it) rather than reset per category.
+
+One thing this doesn't fully solve: 20 browser launches at ~5-20s each
+is still up to several minutes on a big run — bounded now instead of
+unbounded, not fast. If run duration matters more than retailer-price
+coverage as volume keeps climbing, lowering the constant is a one-line
+change; reusing a single browser instance across gems instead of one
+per gem would cut overhead further but wasn't done here to keep each
+gem's check fully isolated (one page's failure can't affect another's).
+
+### Adding a new source (beyond hotukdeals)
+
+2026-08-17: requested explicitly — "are there no similar websites we
+can also use" — to increase the odds of catching deals, since a single
+site only has so much inventory. Real UK candidates: **LatestDeals.co.uk**
+(closest actual analog — same community-voted-deal model as hotukdeals),
+**MoneySavingExpert's Deals forum** (active, but an old-style forum
+layout with prices in free-text posts, messier to parse reliably than
+a deal-card site), and **VoucherCodes.co.uk** (weaker fit — mostly
+discount codes, not the kind of product deals this tool is built
+around, included anyway per "as many as possible").
+
+**Why this can't be built the way everything else in this project
+was**: every fix that turned out wrong earlier (`TEMPERATURE_RE`, the
+Laptop keyword bug) was still built on a working, already-verified
+fetch pipeline — testable locally, or fixable from a live run's log
+within the same session. A brand-new site is different: zero visibility
+into its URL structure or markup exists until code actually runs
+against it, and this project's dev environment can't reach any of
+these three candidates to check first (confirmed — same strict egress
+allowlist that blocks hotukdeals.com directly blocks
+latestdeals.co.uk, forums.moneysavingexpert.com, and
+vouchercodes.co.uk too; not a hotukdeals-specific rule). Guessing full
+scraping logic for three unknown sites at once would be the same
+mistake that shipped `TEMPERATURE_RE` broken, three times over.
+
+**So this is being done in two phases, evidence first:**
+
+1. **Probe** (`probe_source.py`) — fetches a URL and reports what's
+   actually there: counts of candidate deal-link patterns
+   (`/deals/`, `/deal/`, `/showthread.php`, etc. — a starting guess
+   list, not assumed correct), sample real hrefs/text for whichever
+   pattern has the most hits, and a fallback "most common first path
+   segment on the page" signal that works even when every guessed
+   pattern misses entirely. Changes nothing, sends no email, doesn't
+   touch `watch_categories.json` or `deal_state.json` — purely
+   diagnostic, run via the workflow's `probe_new_sources` checkbox
+   (Actions tab → Run workflow) or directly with
+   `python probe_source.py <url> [<url> ...]`. `test_probe_source.py`
+   covers its one piece of real logic (resolving relative vs. absolute
+   vs. off-site hrefs to a path segment) against synthetic HTML — the
+   probe itself has nothing further to unit-test, since its entire job
+   is reporting on markup nobody's seen yet.
+2. **Real scraping logic** — written per-source once the probe's output
+   shows what's actually on the page, the same "fix from evidence, not
+   a second guess" discipline that fixed `TEMPERATURE_RE`'s and the
+   Laptop category's real bugs. Not written yet as of this section —
+   check the probe's first live run output (Actions run history, or
+   ask an AI assistant to read it) for what's actually there before
+   assuming any of the above candidate patterns turned out to be right.
+
 ### A note on accuracy
 
 This reads titles/descriptions written by hotukdeals community members,

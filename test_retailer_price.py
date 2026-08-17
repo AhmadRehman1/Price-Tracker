@@ -20,6 +20,35 @@ import unittest
 import retailer_price as rp
 
 
+class ToFloatSanityTests(unittest.TestCase):
+    """Regression test for a live bug: a resolved retailer link that landed
+    on a broken/generic page (Harvey Norman's homepage with a stray
+    ?variant= query param, not a real product page) still matched the
+    markup heuristic against something unrelated and reported "£0.00" as a
+    real price. No real product costs £0 or less, so this must be treated
+    as "nothing found," not trusted."""
+
+    def test_zero_is_rejected(self):
+        html = '<div class="price">£0.00</div>'
+        self.assertIsNone(rp.extract_price_from_markup_heuristic(html))
+
+    def test_negative_is_rejected(self):
+        # Shouldn't occur via the £-anchored regex, but _to_float is a
+        # shared chokepoint — belt and braces against any future caller.
+        self.assertIsNone(rp._to_float("-5.00"))
+
+    def test_positive_still_accepted(self):
+        html = '<div class="price">£19.99</div>'
+        self.assertEqual(rp.extract_price_from_markup_heuristic(html), 19.99)
+
+    def test_zero_in_json_ld_falls_through_to_opengraph(self):
+        html = (
+            '<script type="application/ld+json">{"@type":"Product","offers":{"price":"0"}}</script>'
+            '<meta property="og:price:amount" content="45.00">'
+        )
+        self.assertEqual(rp.extract_retailer_price(html), 45.00)
+
+
 class JsonLdExtractionTests(unittest.TestCase):
     def test_bare_product_with_dict_offer(self):
         html = '''

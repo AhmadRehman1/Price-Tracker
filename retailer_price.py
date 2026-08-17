@@ -60,12 +60,23 @@ PRICE_ATTR_RE = re.compile(
 
 
 def _to_float(value):
+    """Returns None (not just on unparseable input, but also on any
+    non-positive result) rather than trusting whatever number turned up.
+    Caught live: a resolved retailer link that landed on a generic/broken
+    page (a homepage with a stray query param, not a real product page)
+    still matched the markup heuristic against something price-classed
+    but unrelated (a cart count, a review count, a "0" default) and
+    reported "retailer's live price: £0.00" as if it were real — no
+    product genuinely costs £0 or less, so treating a non-positive result
+    as "nothing found" here, once, protects every caller rather than
+    needing the same check repeated at each extraction strategy."""
     if value is None:
         return None
     try:
-        return float(str(value).replace(",", "").replace("£", "").strip())
+        parsed = float(str(value).replace(",", "").replace("£", "").strip())
     except (ValueError, AttributeError):
         return None
+    return parsed if parsed > 0 else None
 
 
 def _price_from_json_ld_node(node):

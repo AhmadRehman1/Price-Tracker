@@ -43,5 +43,77 @@
     "max_price": 65,
     "min_discount_percent": 20,
     "currency": "£"
+  },
+  {
+    "name": "Gaming",
+    "source_url": "https://www.hotukdeals.com/tag/gaming",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "gift card", "subscription", "dlc", "season pass"],
+    "max_price": 200,
+    "min_discount_percent": 25,
+    "currency": "£"
+  },
+  {
+    "name": "TVs",
+    "source_url": "https://www.hotukdeals.com/tag/tv",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "wall mount", "wall bracket", "remote control", "aerial", "hdmi cable"],
+    "max_price": 400,
+    "min_discount_percent": 25,
+    "currency": "£"
+  },
+  {
+    "name": "Headphones & Speakers",
+    "source_url": "https://www.hotukdeals.com/tag/headphones",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "ear pads", "ear cushions", "replacement cable"],
+    "max_price": 150,
+    "min_discount_percent": 25,
+    "currency": "£"
+  },
+  {
+    "name": "Toys & Games",
+    "source_url": "https://www.hotukdeals.com/search?q=toys",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
+    "max_price": 60,
+    "min_discount_percent": 30,
+    "currency": "£"
+  },
+  {
+    "name": "Home & Garden",
+    "source_url": "https://www.hotukdeals.com/search?q=home+garden",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "spare part", "spare parts", "replacement"],
+    "max_price": 100,
+    "min_discount_percent": 30,
+    "currency": "£"
+  },
+  {
+    "name": "Mobile Phones",
+    "source_url": "https://www.hotukdeals.com/search?q=mobile+phone",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "screen protector", "charger", "charging cable", "sim only", "sim card"],
+    "max_price": 400,
+    "min_discount_percent": 20,
+    "currency": "£"
+  },
+  {
+    "name": "Health & Beauty",
+    "source_url": "https://www.hotukdeals.com/tag/health-beauty",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
+    "max_price": 50,
+    "min_discount_percent": 30,
+    "currency": "£"
+  },
+  {
+    "name": "Clothing & Footwear",
+    "source_url": "https://www.hotukdeals.com/tag/clothing",
+    "include_keywords": [],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "gift card"],
+    "max_price": 40,
+    "min_discount_percent": 40,
+    "currency": "£"
   }
 ]
