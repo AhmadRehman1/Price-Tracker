@@ -100,18 +100,19 @@ jobs:
 
       - name: Probe candidate new sources
         if: steps.mode.outputs.probe == 'true'
-        # spending-discounts turned out to be general financial discussion
-        # (scams, passports, forum announcements — 8 thread links, only 2
-        # touching /deals/ at all), not a deals board — but its own
-        # category nav pointed at shopping-freebies, a better-named
-        # candidate, found from real evidence rather than guessed a second
-        # time. LatestDeals/VoucherCodes stay in the list for now, still
-        # blocked (HTTP 202 empty body / 403 Cloudflare) — nothing new to
-        # learn without a browser-based fetch, a bigger ask than this
-        # project's per-scan budget (see the commit history for why).
+        # Two levels of drilling down from real evidence, not guesses:
+        # spending-discounts -> general financial discussion, not deals;
+        # its own nav pointed at shopping-freebies -> ALSO general shopping
+        # discussion (Lidl/Aldi reviews, Shein account help, Amazon
+        # reviews), not a clean deals feed either — but ITS nav named
+        # "Quick! Grabbit while you can" (unmistakably a flash-deals
+        # board) and a companion "It's gone, but was it any good?"
+        # (post-mortem discussion of expired deals) - the actual candidate.
+        # LatestDeals/VoucherCodes stay in the list, still blocked
+        # (HTTP 202 empty body / 403 Cloudflare) — see commit history.
         run: >
           python probe_source.py
-          https://forums.moneysavingexpert.com/categories/shopping-freebies
+          https://forums.moneysavingexpert.com/categories/quick-grabbit-while-you-can
           https://www.latestdeals.co.uk/
           https://www.vouchercodes.co.uk/
 
