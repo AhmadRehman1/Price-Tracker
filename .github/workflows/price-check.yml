@@ -100,16 +100,18 @@ jobs:
 
       - name: Probe candidate new sources
         if: steps.mode.outputs.probe == 'true'
-        # forums.moneysavingexpert.com/categories/spending-discounts is the
-        # actual candidate deals board — found from the first probe's
-        # /categories/ nav sample, not guessed. The homepage/root probes
-        # for the other two candidates are kept for now since they're both
-        # still blocked (LatestDeals: HTTP 202 empty body, likely a JS
-        # challenge; VoucherCodes: HTTP 403, Cloudflare) — nothing new to
-        # learn from re-probing those until a browser-based fetch is tried.
+        # spending-discounts turned out to be general financial discussion
+        # (scams, passports, forum announcements — 8 thread links, only 2
+        # touching /deals/ at all), not a deals board — but its own
+        # category nav pointed at shopping-freebies, a better-named
+        # candidate, found from real evidence rather than guessed a second
+        # time. LatestDeals/VoucherCodes stay in the list for now, still
+        # blocked (HTTP 202 empty body / 403 Cloudflare) — nothing new to
+        # learn without a browser-based fetch, a bigger ask than this
+        # project's per-scan budget (see the commit history for why).
         run: >
           python probe_source.py
-          https://forums.moneysavingexpert.com/categories/spending-discounts
+          https://forums.moneysavingexpert.com/categories/shopping-freebies
           https://www.latestdeals.co.uk/
           https://www.vouchercodes.co.uk/
 
