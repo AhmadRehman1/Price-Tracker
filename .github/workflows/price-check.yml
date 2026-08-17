@@ -44,6 +44,11 @@ jobs:
       SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
       ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
       DEBUG_TEMPERATURE: ${{ inputs.debug_temperature && '1' || '' }}
+      # Optional — only enables the ScraperAPI fallback in retailer_price.py
+      # for gems Playwright alone can't get past. Unset is fine: the secret
+      # being empty is exactly what makes that fallback a no-op rather than
+      # an error. See "Retailer price verification" in the README.
+      SCRAPER_API_KEY: ${{ secrets.SCRAPER_API_KEY }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
@@ -75,9 +80,27 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
         run: pip install -r requirements.txt
 
+      - name: Cache Playwright browsers
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Install Playwright Chromium
+        if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
+        # continue-on-error is deliberate: retailer price verification is a
+        # bonus signal on top of the core price/discount scanning, not a
+        # dependency of it (see retailer_price.py's broad exception
+        # handling). If a browser install ever breaks, gems should still
+        # get found and emailed — just without the extra retailer-price
+        # note — rather than the whole run failing over an optional feature.
+        continue-on-error: true
+        run: python -m playwright install --with-deps chromium
+
       - name: Run tests
         if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
-        run: python -m unittest test_deal_finder -v
+        run: python -m unittest test_deal_finder test_retailer_price -v
 
       - name: Run deal finder
         if: github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
