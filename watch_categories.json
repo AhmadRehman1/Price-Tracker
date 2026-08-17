@@ -4,8 +4,8 @@
     "source_url": "https://www.hotukdeals.com/tag/laptop",
     "include_keywords": ["16gb"],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ram stick", "ram kit", "ram upgrade", "memory stick", "memory upgrade", "sodimm", "usb stick", "usb flash drive", "flash drive", "sd card", "memory card", "external hard drive", "external ssd", "external drive", "laptop bag", "laptop case", "laptop sleeve", "laptop stand", "cooling pad", "screen protector"],
-    "max_price": 450,
-    "min_discount_percent": 25,
+    "max_price": 500,
+    "min_discount_percent": 15,
     "currency": "£"
   },
   {
@@ -40,8 +40,8 @@
     "source_url": "https://www.hotukdeals.com/tag/kitchen-appliances",
     "include_keywords": [],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ice cream", "cleaner", "cleaning", "descaler", "replacement", "spare part", "spare parts"],
-    "max_price": 50,
-    "min_discount_percent": 30,
+    "max_price": 65,
+    "min_discount_percent": 20,
     "currency": "£"
   }
 ]

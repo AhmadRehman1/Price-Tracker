@@ -1,11 +1,15 @@
 # Hidden-Gem Deal Finder
 
 `deal_finder.py` scans hotukdeals listings pages (e.g. the laptop or iPad
-category) and flags anything that's cheap outright, steeply discounted,
-*or* already validated as genuinely good by the hotukdeals community
-(its "temperature" heat score) — even if you've never seen that exact
-listing before. Good for "find me something good" browsing rather than
-tracking one specific URL.
+category) and flags anything that's cheap outright *or* steeply
+discounted, even if you've never seen that exact listing before. Good
+for "find me something good" browsing rather than tracking one specific
+URL. It's also meant to catch deals already validated as genuinely good
+by the hotukdeals community (its "temperature" heat score) — see
+"Community-hot deals" below — though as of 2026-08-17 that signal is
+confirmed not actually working yet (the data isn't in the page hotukdeals
+sends back to a plain request), so in practice it's price/discount rules
+doing all the work for now.
 
 Runs free on GitHub Actions every 4 hours, UK time (00:00, 04:00, 08:00,
 12:00, 16:00, 20:00) — no server, no laptop that has to stay on — and
@@ -274,6 +278,68 @@ caught reliably. Shipped the same evening:
 The price-history redefinition remains the one deliberately-deferred
 item — still needs that written spec first.
 
+### 2026-08-17: the temperature signal doesn't work (confirmed, not assumed) — and the real bottleneck was elsewhere
+
+Two follow-ups once real runs started coming in under the new setup.
+
+**`TEMPERATURE_RE` cannot work as built.** A `DEBUG_TEMPERATURE=1`
+diagnostic run (see `debug_temperature_markup()` in `deal_finder.py`,
+triggerable from the Actions tab's "Run workflow" panel) found **zero**
+`°` characters anywhere in the raw HTML of any of the five category
+pages. Not a formatting mismatch — the community temperature score
+genuinely isn't in the server-rendered page hotukdeals sends back to a
+plain HTTP request at all, almost certainly loaded in afterward by
+client-side JavaScript the same way the "Get deal" button's real link
+is (see "Retailer links" below). No regex fix closes that gap; getting
+this signal working for real would mean executing the page's
+JavaScript before reading it — a headless browser (e.g. Playwright),
+not requests + BeautifulSoup. That's a real architecture change (slower
+runs, a browser binary to install in CI, more moving parts) worth a
+deliberate decision, not something to bolt on reactively — so
+`min_temperature`/`DEFAULT_MIN_TEMPERATURE` are left in place (harmless
+— they just never fire) rather than ripped out, pending that decision.
+
+**The actual reason for "still only 1 offer" was tuning, not the
+temperature signal.** With temperature contributing nothing, gems were
+only ever coming from the original price/discount rules — and across
+several days on the new 6x/day schedule, only one had fired (a
+Kitchenware air fryer). `min_discount_percent: 25` on `Laptop for Dad`
+and `min_discount_percent: 30` / `max_price: 50` on `Kitchenware` were
+the likely bottleneck: 25-30% off is a steep bar for either category
+(laptop margins are thin outside major sale events; £50 excludes most
+kitchen appliances outright, air fryers and coffee machines included).
+Loosened both: `Laptop for Dad` to `max_price: 500` /
+`min_discount_percent: 15`, `Kitchenware` to `max_price: 65` /
+`min_discount_percent: 20`. Left the iPad categories and `Promotions`
+untouched — their thresholds were calibrated against real observed
+retailer price clusters (see "watch_categories.json" below), and
+`Promotions` is inherently a low-frequency category by design (promo
+events are just infrequent), not a tuning problem. Watch the digest
+volume over the next few days and adjust further from there — these
+two numbers are a reasoned first move, not a final answer.
+
+**On "switch to Playwright Stealth + residential proxies + a paid
+scraping API"**, raised the same day: not adopted, for reasons worth
+recording rather than just declining silently. hotukdeals.com itself
+isn't blocking this project — zero 403s or CAPTCHAs across 20+ real
+Actions runs, including right after this evening's changes — so
+"stealth" specifically to evade *its* bot detection has no problem to
+solve. The actual anti-bot wall that exists (Currys/Argos/AO.com
+returning 403 to automated requests, John Lewis timing out) was already
+found and already worked around, differently: `resolve_retailer_link()`
+never scrapes a retailer's page content at all, it just follows
+hotukdeals' own redirect and reads the resulting URL — so retailer
+bot-detection never gets a request to react to in the first place.
+Residential proxies and third-party scraping APIs (ScraperAPI,
+ScrapingBee, Crawlbase, etc.) also aren't meaningfully free at any real
+usage volume, which conflicts directly with this project's explicit
+zero-budget design goal — a cost worth taking on knowingly if ever
+needed, not defaulting into. If browser rendering is wanted specifically
+to fix the temperature signal above, that's a narrower, legitimate ask
+(execute the page's JS, no evasion or proxies needed since nothing here
+is actually blocking this project) — a real option, just a separate
+decision from "add stealth infrastructure."
+
 ### Retailer links
 
 hotukdeals' own "Get deal" button has no static link in the page HTML —
@@ -336,8 +402,8 @@ accuracy of the price shown in the email.
     "source_url": "https://www.hotukdeals.com/tag/laptop",
     "include_keywords": ["16gb"],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ram stick", "ram kit", "ram upgrade", "memory stick", "memory upgrade", "sodimm", "usb stick", "usb flash drive", "flash drive", "sd card", "memory card", "external hard drive", "external ssd", "external drive", "laptop bag", "laptop case", "laptop sleeve", "laptop stand", "cooling pad", "screen protector"],
-    "max_price": 450,
-    "min_discount_percent": 25,
+    "max_price": 500,
+    "min_discount_percent": 15,
     "currency": "£"
   },
   {
@@ -372,8 +438,8 @@ accuracy of the price shown in the email.
     "source_url": "https://www.hotukdeals.com/tag/kitchen-appliances",
     "include_keywords": [],
     "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ice cream", "cleaner", "cleaning", "descaler", "replacement", "spare part", "spare parts"],
-    "max_price": 50,
-    "min_discount_percent": 30,
+    "max_price": 65,
+    "min_discount_percent": 20,
     "currency": "£"
   }
 ]
@@ -484,14 +550,17 @@ ever does trigger.
 machines, air fryers, cookware sets, kettles, toasters, pizza ovens —
 spanning maybe £15 to £400+, which rules out a single sensible price
 ceiling the way the laptop/iPad categories use one. This category
-leans on `min_discount_percent` (30%) as the primary signal instead —
-a real percentage off means roughly the same thing regardless of
-whether the item's a £20 kettle or a £250 coffee machine.
-`max_price` (£50) is a secondary "cheap enough outright" catch for
-small appliances, not the main filter. `"ice cream"` is excluded —
-already own a Ninja Creami, no need for another ice cream maker.
+leans on `min_discount_percent` (20%, originally 30% — lowered on
+2026-08-17 after 30% turned out to be too steep a bar in practice, see
+that date's section above) as the primary signal instead — a real
+percentage off means roughly the same thing regardless of whether the
+item's a £20 kettle or a £250 coffee machine. `max_price` (£65,
+originally £50, same date/reason) is a secondary "cheap enough
+outright" catch for small appliances, not the main filter. `"ice
+cream"` is excluded — already own a Ninja Creami, no need for another
+ice cream maker.
 
-The £50 "cheap outright" rule has a real failure mode worth knowing
+The "cheap outright" rule has a real failure mode worth knowing
 about: with no `include_keywords` requiring the listing to actually
 *be* an appliance, a genuinely cheap non-appliance — a cleaning spray,
 a descaler, a replacement part — clears that price bar trivially and
