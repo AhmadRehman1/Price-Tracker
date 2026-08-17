@@ -106,7 +106,11 @@ def probe(url):
 
     # Fallback signal that doesn't depend on any guess being right: the
     # most common first path segment on the page overall. This is what
-    # actually reveals the real convention when every pattern above misses.
+    # actually reveals the real convention when every pattern above misses
+    # — e.g. a site's own nav/category structure, which is often how you
+    # find the *real* deals-listing URL when you land on a general
+    # homepage rather than a deals-specific page (see MSE forums: the top
+    # segment turned out to be its category nav, not a deal link itself).
     path_segments = Counter()
     for a in all_links:
         segment = extract_path_segment(a["href"], base_netloc)
@@ -115,8 +119,26 @@ def probe(url):
     if path_segments:
         print("\n  Most common first path segments on this page (the real")
         print("  fallback signal if the guessed patterns above found little):")
-        for segment, count in path_segments.most_common(10):
+        top_segments = path_segments.most_common(10)
+        for segment, count in top_segments:
             print(f"    /{segment}/: {count}")
+
+        # For the top 3 segments not already covered by a candidate-pattern
+        # sample above, show real href+text pairs — this is what actually
+        # lets you spot "oh, /categories/deals-and-vouchers is the one I
+        # want" instead of just knowing /categories/ is common.
+        already_shown = {p.strip("/") for p in pattern_counts}
+        print("\n  Sample links for the top segments not already shown above:")
+        for segment, _ in top_segments[:3]:
+            if segment in already_shown:
+                continue
+            print(f"    Segment /{segment}/:")
+            shown = 0
+            for a in all_links:
+                if extract_path_segment(a["href"], base_netloc) == segment and shown < 6:
+                    title = a.get_text(strip=True)[:70]
+                    print(f"      href={a['href'][:110]!r}  text={title!r}")
+                    shown += 1
 
 
 def main():
