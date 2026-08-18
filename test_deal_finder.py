@@ -24,13 +24,16 @@ from bs4 import BeautifulSoup
 import deal_finder as df
 
 
-def _live_category(name):
-    """Loads a category's real, current config straight out of
-    watch_categories.json, so keyword-audit regression tests can never
-    silently drift out of sync with what's actually shipped."""
+def _live_categories():
+    """Loads every category's real, current config straight out of
+    watch_categories.json, so audit regression tests can never silently
+    drift out of sync with what's actually shipped."""
     with open(df.CATEGORIES_FILE, "r", encoding="utf-8") as f:
-        categories = json.load(f)
-    for category in categories:
+        return json.load(f)
+
+
+def _live_category(name):
+    for category in _live_categories():
         if category["name"] == name:
             return category
     raise AssertionError(f"No category named {name!r} in {df.CATEGORIES_FILE}")
@@ -157,6 +160,33 @@ class MatchesKeywordsTests(unittest.TestCase):
                 msg=f"{real_title!r} is a genuine laptop deal and should NOT have been excluded",
             )
 
+    def test_used_condition_marker_excluded_regression(self):
+        # Live bug: "(Used) Xbox One Consoles 500GB with 5 Year Warranty /
+        # Unboxed £65" cleared Gaming's price bar despite explicitly saying
+        # it's second-hand — nothing excluded "used" the way refurb/
+        # preowned/renewed already were. Checks every category, since the
+        # fix was applied uniformly.
+        for cat in _live_categories():
+            self.assertFalse(
+                df.matches_keywords(f"(Used) Some Product Deal for {cat['name']}",
+                                     cat["include_keywords"], cat["exclude_keywords"]),
+                msg=f"{cat['name']!r} should exclude '(used)' condition markers",
+            )
+
+    def test_used_exclusion_does_not_false_positive_on_unrelated_words(self):
+        # "(used)" (parenthetical) rather than bare "used" is deliberate:
+        # substring matching means bare "used" would also match inside
+        # "unused" (backwards - that means brand new) and "focused".
+        cat = _live_category("Gaming")
+        for safe_title in [
+            "Brand New, Unused Xbox Controller in Sealed Box",
+            "Focused Gaming Headset with Noise Cancelling Mic",
+        ]:
+            self.assertTrue(
+                df.matches_keywords(safe_title, cat["include_keywords"], cat["exclude_keywords"]),
+                msg=f"{safe_title!r} should not be excluded by the '(used)' condition-marker check",
+            )
+
 
 class EvaluateDealTests(unittest.TestCase):
     def setUp(self):
@@ -225,6 +255,30 @@ class NearbyTextTests(unittest.TestCase):
         text = df.nearby_text(anchor)
         self.assertIn("moderately long deal title", text)
 
+    def test_prefers_own_text_over_a_sibling_listings_price(self):
+        # Regression test for a live bug: "Apple AirPods Pro 3 Wireless
+        # Earbuds" (no price anywhere in its own title) got flagged as a
+        # "gem" at a nonsensical £3.00 - the old code climbed straight to
+        # the parent without ever checking the anchor's own text, and on
+        # a page with shallow nesting the parent already mixes in a
+        # different, cheaper sibling listing's price.
+        html_str = """
+        <div>
+          <a href="/deals/airpods-1">Apple AirPods Pro 3 Wireless Earbuds</a>
+          <a href="/deals/cheap-cable-2">USB-C Charging Cable now £3.00</a>
+        </div>
+        """
+        soup = BeautifulSoup(html_str, "html.parser")
+        airpods_anchor = soup.find_all("a")[0]
+        text = df.nearby_text(airpods_anchor)
+        self.assertNotIn("£3.00", text, "must not borrow the sibling listing's price")
+
+    def test_own_text_with_a_real_price_is_used_directly(self):
+        html_str = '<div><a href="/deals/thing-1">Real Product now £49.99, was £79.99</a></div>'
+        soup = BeautifulSoup(html_str, "html.parser")
+        anchor = soup.find("a")
+        self.assertEqual(df.nearby_text(anchor), "Real Product now £49.99, was £79.99")
+
 
 class FindDealLinksTests(unittest.TestCase):
     def test_finds_deal_links_and_dedupes_exact_duplicate_hrefs(self):
@@ -250,6 +304,61 @@ class FindDealLinksTests(unittest.TestCase):
         soup = BeautifulSoup(html_str, "html.parser")
         links = df.find_deal_links(soup, "https://www.hotukdeals.com/tag/laptop")
         self.assertEqual(links, [])
+
+
+class LowTrustRetailerTests(unittest.TestCase):
+    """Regression coverage for a live scam-bait case: "Nintendo Switch 2
+    Gaming Console... @ UK Tech Authorized Store" at £20 via AliExpress -
+    a brand-new, hard-to-get console at a throwaway price from a
+    marketplace with essentially no seller vetting, the textbook shape of
+    a counterfeit/non-delivery listing rather than a hidden gem."""
+
+    def test_matches_on_retailer_name(self):
+        self.assertTrue(df.is_low_trust_retailer("AliExpress", "https://example.com/x"))
+
+    def test_matches_on_url_when_name_is_missing(self):
+        self.assertTrue(df.is_low_trust_retailer(None, "https://www.aliexpress.com/item/12345.html"))
+
+    def test_case_insensitive(self):
+        self.assertTrue(df.is_low_trust_retailer("aliexpress", None))
+
+    def test_other_low_trust_marketplaces(self):
+        for name in ("Wish.com", "Temu", "DHgate", "Alibaba"):
+            self.assertTrue(df.is_low_trust_retailer(name, None), f"{name} should be flagged")
+
+    def test_legitimate_retailer_not_flagged(self):
+        self.assertFalse(df.is_low_trust_retailer("Currys", "https://www.currys.co.uk/x"))
+        self.assertFalse(df.is_low_trust_retailer(None, None))
+
+
+class ResolveRetailerLinkStatusTests(unittest.TestCase):
+    """Regression test for a live bug: a gem's retailer link resolved
+    cleanly (no exception) to uswitch.com/404 - the redirect itself
+    succeeded, it just landed on a dead page, and the old code never
+    checked the final response's status before treating it as a good
+    link."""
+
+    def test_non_2xx_final_page_is_rejected(self):
+        deal_page = mock.Mock(text='"merchantName":"Uswitch","linkCloakedItemMainButton":"https:\\/\\/hotukdeals.com\\/visit\\/1"')
+        deal_page.raise_for_status = mock.Mock()
+        broken_redirect = mock.Mock(status_code=404, url="https://www.uswitch.com/404", ok=False)
+
+        with mock.patch.object(df.requests, "get", side_effect=[deal_page, broken_redirect]):
+            retailer_url, retailer_name = df.resolve_retailer_link("https://www.hotukdeals.com/deals/x")
+
+        self.assertIsNone(retailer_url)
+        self.assertEqual(retailer_name, "Uswitch")
+
+    def test_2xx_final_page_is_accepted(self):
+        deal_page = mock.Mock(text='"merchantName":"Currys","linkCloakedItemMainButton":"https:\\/\\/hotukdeals.com\\/visit\\/1"')
+        deal_page.raise_for_status = mock.Mock()
+        good_redirect = mock.Mock(status_code=200, url="https://www.currys.co.uk/product/1", ok=True)
+
+        with mock.patch.object(df.requests, "get", side_effect=[deal_page, good_redirect]):
+            retailer_url, retailer_name = df.resolve_retailer_link("https://www.hotukdeals.com/deals/x")
+
+        self.assertEqual(retailer_url, "https://www.currys.co.uk/product/1")
+        self.assertEqual(retailer_name, "Currys")
 
 
 class DebugTemperatureMarkupTests(unittest.TestCase):
