@@ -13,9 +13,9 @@ doing all the work for now. Each flagged gem also gets its retailer's own
 live price checked against what hotukdeals claims, via a real headless
 browser — see "Retailer price verification".
 
-Runs free on GitHub Actions every 4 hours, UK time (00:00, 04:00, 08:00,
-12:00, 16:00, 20:00) — no server, no laptop that has to stay on — and
-emails you via `notify.py`. ("Free" with one optional exception — see
+Runs free on GitHub Actions twice a day, 6am and 6pm UK time — no server,
+no laptop that has to stay on — and emails you via `notify.py`. ("Free"
+with one optional exception — see
 "Retailer price verification" for the one piece of this project with any
 real, if likely small, recurring cost, and it's off unless you turn it on.)
 
@@ -72,8 +72,8 @@ the bottom → **Change visibility** → **Make private**.
    the first run.
 
 5. **Enable Actions** if prompted (Actions tab → "I understand, enable").
-   The workflow runs automatically every 4 hours, UK time, or you can
-   trigger it manually: Actions → Price Check → Run workflow.
+   The workflow runs automatically twice a day, 6am/6pm UK time, or you
+   can trigger it manually: Actions → Price Check → Run workflow.
 
 ## How it works
 
@@ -750,9 +750,11 @@ volume bottleneck really was category breadth and threshold tightness,
 not something else — see "2026-08-17: retailer price checks vs. volume"
 below for what that same run also broke.
 
-Scan volume roughly triples (5 → 13 categories × 6 runs/day), still
-comfortably free-tier — see "Public or private repo?" above for the
-actual minutes math, which has headroom well past this.
+Category count roughly triples (5 → 13); the run-frequency multiplier
+this paragraph originally described (2x/day → 6x/day) was reverted the
+same evening — see "2026-08-17: back to 6am/6pm" below — so the actual
+net change is 5×2=10 → 13×2=26 category-scans/day, still comfortably
+free-tier either way (see "Public or private repo?" above).
 
 ### 2026-08-17: retailer price checks vs. volume — a real bug and a real cap
 
@@ -798,6 +800,80 @@ coverage as volume keeps climbing, lowering the constant is a one-line
 change; reusing a single browser instance across gems instead of one
 per gem would cut overhead further but wasn't done here to keep each
 gem's check fully isolated (one page's failure can't affect another's).
+
+### 2026-08-17: back to 6am/6pm, and filtering out rubbish
+
+Two follow-ups, both requested directly after seeing the 38/58-gem runs
+above in practice.
+
+**Schedule reverted to 6am/6pm only.** Every-4-hours was meant to catch
+more deals before they expired, but in practice most of the extra
+firings just reconfirmed "nothing new" — the category/threshold work
+above already broadened what counts as a gem, so the volume problem
+was never really about how *often* the scan ran. Reverted the cron
+schedule and the "Check UK local time" step's target hours back to the
+original two; see "Too many/few alerts" in Troubleshooting for the
+mechanics.
+
+**Quality filtering** — the explicit ask: "make sure the bot is
+actually filtering through random rubbish and genuinely good deals."
+Looking at the actual 58-gem run's output (not assumed problems)
+turned up four real, distinct failure modes, all fixed:
+
+1. **Cross-listing price contamination.** "Apple AirPods Pro 3 Wireless
+   Earbuds" (no price anywhere in its own title) got flagged at a
+   nonsensical £3.00 — `nearby_text()`'s ancestor climb had picked up a
+   *different*, cheaper listing's price from a shared container. Fixed
+   two ways: the anchor's own text is now checked first (skips the
+   climb entirely when the price is genuinely in the title), and a
+   container is only trusted — for its price or as the length-based
+   fallback — if it doesn't also hold a link to a *different* deal
+   (comparing hrefs, not just counting links, so a title link plus a
+   thumbnail link to the *same* deal doesn't wrongly trigger this).
+   Re-running the exact AirPods scenario post-fix correctly surfaces
+   nothing for the AirPods listing itself (no real price to report) and
+   still correctly flags the genuinely cheap neighbouring cable at £3 —
+   the contamination was hiding a real gem under the wrong title, not
+   inventing one from nothing.
+2. **Scam/counterfeit-risk marketplaces.** "Nintendo Switch 2 Gaming
+   Console... @ UK Tech Authorized Store" at £20 via AliExpress — a
+   brand-new, hard-to-get console at a throwaway price from a
+   marketplace with essentially no seller vetting is the textbook shape
+   of a non-delivery or counterfeit listing, not a hidden gem, and only
+   gets easier to hit once loosened thresholds let more "cheap" things
+   through. `is_low_trust_retailer()` drops any gem whose resolved
+   retailer name or URL matches AliExpress, Wish, Temu, DHgate, or
+   Alibaba — checked against the *resolved* retailer, not the
+   hotukdeals title, since that's the one thing here that's actually
+   confirmed rather than community-typed. These marketplaces do carry
+   some legitimate listings too; dropped anyway, matching the existing
+   "err toward under-alerting rather than spamming/misleading"
+   philosophy rather than trying to tell good listings from bad ones on
+   these specific sites.
+3. **"(Used)" items slipping through.** "(Used) Xbox One Consoles
+   500GB..." cleared Gaming's price bar despite explicitly saying it's
+   second-hand — nothing excluded "used" the way refurb/preowned/
+   renewed already were. Added `"(used)"` (parenthetical, deliberately
+   — bare `"used"` would also match inside `"unused"`, which means
+   brand new, and `"focused"`) to every category's `exclude_keywords`.
+4. **Broken retailer links presented as valid.** A Google Pixel gem's
+   retailer link resolved to `uswitch.com/404` — the redirect itself
+   didn't raise an exception, it just landed on a dead page, and
+   `resolve_retailer_link()` never checked the final response's status
+   before treating it as a good link. A broken destination is worse
+   than no destination (it's a link the reader will actually click), so
+   it's now rejected the same way a failed redirect already was,
+   falling back to the hotukdeals thread instead. The gem itself still
+   gets flagged if its price is genuine — only the broken link is
+   dropped.
+
+11 new tests cover all four (`test_prefers_own_text_over_a_sibling_listings_price`,
+`LowTrustRetailerTests`, `ResolveRetailerLinkStatusTests`,
+`test_used_condition_marker_excluded_regression` +
+`test_used_exclusion_does_not_false_positive_on_unrelated_words`), plus
+a combined integration check replaying all four real scenarios on one
+synthetic page together and confirming each is filtered correctly
+without dropping the genuine deals sitting right next to them.
 
 ### Adding a new source (beyond hotukdeals)
 
@@ -895,19 +971,19 @@ for its actual listing.
 - **Blocked/CAPTCHA'd**: some sites (especially Amazon on repeated automated
   hits) may occasionally block the scraper. If a category errors out, it's
   skipped for that run and retried next time — it won't crash the others.
-- **Too many/few alerts**: the workflow fires every 4 hours at fixed UK
-  local times (00:00, 04:00, 08:00, 12:00, 16:00, 20:00) year-round —
-  since cron itself is UTC-only and can't follow the BST/GMT clock
-  change, `.github/workflows/price-check.yml` schedules 12 UTC firings
-  (`0 0,3,4,7,8,11,12,15,16,19,20,23 * * *`, covering both DST offsets'
-  mappings of those 6 local times) and a "Check UK local time" step
-  skips the 6 that aren't actually one of those hours in
-  `Europe/London` right now, so only 6 runs a day do real work either
-  way. To change the times/frequency, or run on a plain interval instead
-  (no DST-awareness needed), replace the cron line and the `target` list
-  in the "Check UK local time" step — an interval schedule like
-  `0 */6 * * *` doesn't need the local-time gate at all, since it isn't
-  trying to hit fixed wall-clock times.
+- **Too many/few alerts**: the workflow fires at 6am/6pm UK local time
+  year-round — since cron itself is UTC-only and can't follow the
+  BST/GMT clock change, `.github/workflows/price-check.yml` schedules
+  four UTC firings (`0 5,6,17,18 * * *`, covering both DST offsets'
+  mappings of those two local times) and a "Check UK local time" step
+  skips the two that aren't actually 6am/6pm in `Europe/London` right
+  now, so only 2 runs a day do real work either way. (This was briefly
+  every 4 hours — see "2026-08-17: back to 6am/6pm" below for why that
+  was reverted the same day.) To change the times/frequency, or run on
+  a plain interval instead (no DST-awareness needed), replace the cron
+  line and the `target` list in the "Check UK local time" step — an
+  interval schedule like `0 */6 * * *` doesn't need the local-time gate
+  at all, since it isn't trying to hit fixed wall-clock times.
 - **No email arriving**: check the Actions run's **summary page** first — a
   missing secret or failed SMTP send shows up there as a yellow/red
   annotation (`notify.py` names exactly which secret is missing, or the

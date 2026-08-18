@@ -92,6 +92,21 @@ DEFAULT_MIN_TEMPERATURE = 500
 MERCHANT_NAME_RE = re.compile(r'"merchantName":"([^"]*)"')
 CLOAKED_LINK_RE = re.compile(r'"linkCloakedItemMainButton":"([^"]*)"')
 
+# Caught live: "Nintendo Switch 2 Gaming Console... @ UK Tech Authorized
+# Store" at £20 via AliExpress — a brand-new, hard-to-get console at a
+# throwaway price from a marketplace with essentially no seller vetting is
+# the textbook shape of a counterfeit/non-delivery listing, not a hidden
+# gem. These marketplaces do carry some legitimate listings too, but the
+# ratio of "genuinely good deal" to "scam or counterfeit risk" is bad
+# enough — especially once loosened price/discount thresholds let almost
+# anything "cheap" through — that dropping them outright fits the existing
+# "err toward under-alerting rather than spamming/misleading" philosophy
+# better than trying to tell good listings apart from bad ones on these
+# specific sites. Matched against the resolved retailer_name, not the
+# hotukdeals title, since that's the one thing here that's actually
+# confirmed rather than community-typed.
+LOW_TRUST_RETAILERS = ("aliexpress", "wish.com", "temu", "dhgate", "alibaba")
+
 
 def load_json(path, default):
     if not os.path.exists(path):
@@ -140,29 +155,62 @@ def nearby_text(anchor_tag):
     """Grab text from the link's container (title + description + price) so
     we can find price mentions that live outside the <a> tag itself.
 
-    Climbs up to 4 ancestor levels (same bound as before — going further
-    starts pulling in the shared list container that wraps every deal on
-    the page, mixing in other listings' prices). Within that budget,
-    prefers the first container that actually contains a £ price over one
-    that's merely long enough: real listings confirmed live on hotukdeals
-    routinely have titles alone over 40 characters, which used to make this
-    return right there — before ever reaching the price, which typically
-    sits one level further out. Measured against 40 real live listings
-    across two category pages: the old length-only check missed the price
-    on ~90% of them; this fixes that while keeping the same fallback (the
-    longest chunk seen) for the genuine cases where no price is nearby."""
+    Checks the anchor's own text first, before climbing to any ancestor: the
+    one piece of text that can never contain another listing's content, so
+    a price found there needs no further checking. Only when the anchor's
+    own text has no price does this climb — up to 4 ancestor levels (going
+    further starts pulling in the shared list container that wraps every
+    deal on the page) — preferring the first container with a £ price over
+    one that's merely long enough (see the 2026-08 note below for why).
+
+    2026-08-17: a container is only trusted -- for either its price or as
+    the length-based fallback -- if it doesn't also contain a link to a
+    *different* deal. Added after a real case: "Apple AirPods Pro 3
+    Wireless Earbuds" (no price anywhere in its own title) got flagged as a
+    "gem" at a nonsensical £3.00, because its immediate container also held
+    a neighbouring listing's link and price with nothing to separate them.
+    Checking the anchor's own text first (above) closes part of this gap,
+    but only when the price genuinely is in the title -- it does nothing
+    when the title itself has no price and the climb is unavoidable, which
+    is exactly what happened here. Comparing hrefs (not just counting
+    anchors) specifically so a container holding two links to the *same*
+    deal -- a title link plus a thumbnail or comment-count link, for
+    instance -- still counts as single-listing and isn't penalised.
+
+    Originally (pre-2026-08-17): real listings confirmed live on hotukdeals
+    routinely have titles alone over 40 characters, which used to make the
+    old length-only fallback check return right at the title -- before ever
+    reaching the price, which typically sits one level further out.
+    Measured against 40 real live listings across two category pages: the
+    old length-only check missed the price on ~90% of them; fixed by
+    preferring the first ancestor containing "£" over merely being long."""
+    own_text = anchor_tag.get_text(" ", strip=True)
+    if "£" in own_text:
+        return own_text
+
+    own_href = anchor_tag.get("href", "")
     container = anchor_tag
     fallback = None
     for _ in range(4):
         if container.parent is None:
             break
         container = container.parent
+
+        other_deal_links = any(
+            "/deals/" in a["href"] and a["href"] != own_href
+            for a in container.find_all("a", href=True)
+        )
+        if other_deal_links:
+            # This container's text could belong to a different listing --
+            # never trust it, as a price match or as the length fallback.
+            continue
+
         text = container.get_text(" ", strip=True)
         if "£" in text:
             return text
         if len(text) > 40 and fallback is None:
             fallback = text
-    return fallback or anchor_tag.get_text(" ", strip=True)
+    return fallback or own_text
 
 
 def extract_prices(text):
@@ -228,6 +276,15 @@ def evaluate_deal(title, current_price, original_price, temperature, category):
     return reasons
 
 
+def is_low_trust_retailer(retailer_name, retailer_url):
+    """Checks both the resolved merchant name and the resolved URL's host,
+    since either one might be the only signal available (merchantName can
+    be missing from hotukdeals' hydration JSON even when the redirect
+    itself resolved fine)."""
+    haystack = f"{retailer_name or ''} {retailer_url or ''}".lower()
+    return any(retailer in haystack for retailer in LOW_TRUST_RETAILERS)
+
+
 def resolve_retailer_link(deal_url):
     """Visit the hotukdeals deal page and follow its cloaked outbound link to
     the real retailer product page. Returns (retailer_url, retailer_name) —
@@ -250,10 +307,22 @@ def resolve_retailer_link(deal_url):
 
     try:
         redirect_resp = requests.get(cloaked_url, headers=HEADERS, timeout=15, allow_redirects=True)
-        retailer_url = redirect_resp.url
     except requests.RequestException as e:
         print(f"  [!] Couldn't follow retailer redirect: {e}")
         return None, retailer_name
+
+    # Caught live: a gem's retailer link resolved cleanly to
+    # uswitch.com/404 — the redirect itself succeeded (no exception), it
+    # just landed on a dead page, and that got presented as a normal "View
+    # deal" link. A broken destination is worse than no destination (it's
+    # a link the reader will actually click), so reject any non-2xx final
+    # page the same way a failed redirect already is, falling back to the
+    # hotukdeals thread instead.
+    if not redirect_resp.ok:
+        print(f"  [!] Retailer redirect landed on a {redirect_resp.status_code} page: {redirect_resp.url[:80]}")
+        return None, retailer_name
+
+    retailer_url = redirect_resp.url
 
     return retailer_url, retailer_name
 
@@ -407,6 +476,10 @@ def process_category(category, state, all_gems, retailer_price_budget):
                 print(f"      -> retailer link resolved: {retailer_name or '?'} ({retailer_url[:80]})")
             else:
                 print(f"      -> couldn't resolve a retailer link, linking to hotukdeals instead")
+
+            if is_low_trust_retailer(retailer_name, retailer_url):
+                print(f"      -> dropping: low-trust marketplace ({retailer_name or retailer_url})")
+                continue
 
             retailer_price_note = None
             if retailer_url and retailer_price_budget["remaining"] <= 0:
@@ -691,7 +764,7 @@ def _render_html_digest(by_category, total, timestamp, top_gem):
 <tr><td style="padding:22px 32px 28px 32px;background-color:{PAGE_BG};border-top:1px solid {BORDER};">
   <div style="font-size:11px;color:{TEXT_MUTED};line-height:1.6;font-family:{FONT_STACK};">
     Prices are parsed from hotukdeals listings and may be inaccurate — always confirm on the retailer's page before buying.<br>
-    Sent automatically by deal_finder.py, every 4 hours (UK time).
+    Sent automatically by deal_finder.py, twice daily at 6am and 6pm (UK time).
   </div>
 </td></tr>
 </table>

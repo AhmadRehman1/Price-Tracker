@@ -3,7 +3,7 @@
     "name": "Laptop for Dad",
     "source_url": "https://www.hotukdeals.com/tag/laptop",
     "include_keywords": ["16gb"],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ram stick", "ram kit", "ram upgrade", "memory stick", "memory upgrade", "sodimm", "usb stick", "usb flash drive", "flash drive", "sd card", "memory card", "external hard drive", "external ssd", "external drive", "laptop bag", "laptop case", "laptop sleeve", "laptop stand", "cooling pad", "screen protector"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "ram stick", "ram kit", "ram upgrade", "memory stick", "memory upgrade", "sodimm", "usb stick", "usb flash drive", "flash drive", "sd card", "memory card", "external hard drive", "external ssd", "external drive", "laptop bag", "laptop case", "laptop sleeve", "laptop stand", "cooling pad", "screen protector"],
     "max_price": 500,
     "min_discount_percent": 15,
     "currency": "£"
@@ -12,7 +12,7 @@
     "name": "iPad (base)",
     "source_url": "https://www.hotukdeals.com/tag/ipad",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "ipad air", "ipad pro", "ipad mini", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "case", "cover", "keyboard", "pencil", "screen protector", "ipad air", "ipad pro", "ipad mini", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
     "max_price": 380,
     "min_discount_percent": 1,
     "currency": "£"
@@ -21,7 +21,7 @@
     "name": "iPad Air",
     "source_url": "https://www.hotukdeals.com/tag/ipad",
     "include_keywords": ["ipad air"],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "keyboard", "pencil", "screen protector", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "case", "cover", "keyboard", "pencil", "screen protector", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
     "max_price": 580,
     "min_discount_percent": 1,
     "currency": "£"
@@ -30,7 +30,7 @@
     "name": "Promotions",
     "source_url": "https://www.hotukdeals.com/tag/ipad",
     "include_keywords": ["gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)"],
     "max_price": 500,
     "min_discount_percent": 101,
     "currency": "£"
@@ -39,7 +39,7 @@
     "name": "Kitchenware",
     "source_url": "https://www.hotukdeals.com/tag/kitchen-appliances",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "ice cream", "cleaner", "cleaning", "descaler", "replacement", "spare part", "spare parts"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "ice cream", "cleaner", "cleaning", "descaler", "replacement", "spare part", "spare parts"],
     "max_price": 65,
     "min_discount_percent": 20,
     "currency": "£"
@@ -48,7 +48,7 @@
     "name": "Gaming",
     "source_url": "https://www.hotukdeals.com/tag/gaming",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "gift card", "subscription", "dlc", "season pass"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "gift card", "subscription", "dlc", "season pass"],
     "max_price": 200,
     "min_discount_percent": 25,
     "currency": "£"
@@ -57,7 +57,7 @@
     "name": "TVs",
     "source_url": "https://www.hotukdeals.com/tag/tv",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "wall mount", "wall bracket", "remote control", "aerial", "hdmi cable"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "wall mount", "wall bracket", "remote control", "aerial", "hdmi cable"],
     "max_price": 400,
     "min_discount_percent": 25,
     "currency": "£"
@@ -66,7 +66,7 @@
     "name": "Headphones & Speakers",
     "source_url": "https://www.hotukdeals.com/tag/headphones",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "ear pads", "ear cushions", "replacement cable"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "case", "ear pads", "ear cushions", "replacement cable"],
     "max_price": 150,
     "min_discount_percent": 25,
     "currency": "£"
@@ -75,7 +75,7 @@
     "name": "Toys & Games",
     "source_url": "https://www.hotukdeals.com/search?q=toys",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)"],
     "max_price": 60,
     "min_discount_percent": 30,
     "currency": "£"
@@ -84,7 +84,7 @@
     "name": "Home & Garden",
     "source_url": "https://www.hotukdeals.com/search?q=home+garden",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "spare part", "spare parts", "replacement"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "spare part", "spare parts", "replacement"],
     "max_price": 100,
     "min_discount_percent": 30,
     "currency": "£"
@@ -93,7 +93,7 @@
     "name": "Mobile Phones",
     "source_url": "https://www.hotukdeals.com/search?q=mobile+phone",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "case", "cover", "screen protector", "charger", "charging cable", "sim only", "sim card"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "case", "cover", "screen protector", "charger", "charging cable", "sim only", "sim card"],
     "max_price": 400,
     "min_discount_percent": 20,
     "currency": "£"
@@ -102,7 +102,7 @@
     "name": "Health & Beauty",
     "source_url": "https://www.hotukdeals.com/tag/health-beauty",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)"],
     "max_price": 50,
     "min_discount_percent": 30,
     "currency": "£"
@@ -111,7 +111,7 @@
     "name": "Clothing & Footwear",
     "source_url": "https://www.hotukdeals.com/tag/clothing",
     "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "gift card"],
+    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "gift card"],
     "max_price": 40,
     "min_discount_percent": 40,
     "currency": "£"
