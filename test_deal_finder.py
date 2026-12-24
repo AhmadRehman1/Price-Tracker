@@ -12,6 +12,7 @@ gem eligibility rules, seen-URL bookkeeping) as the code keeps changing.
 Run with:  python -m unittest test_deal_finder.py -v
 """
 
+import html
 import io
 import json
 import os
@@ -164,9 +165,12 @@ class MatchesKeywordsTests(unittest.TestCase):
         # Live bug: "(Used) Xbox One Consoles 500GB with 5 Year Warranty /
         # Unboxed £65" cleared Gaming's price bar despite explicitly saying
         # it's second-hand — nothing excluded "used" the way refurb/
-        # preowned/renewed already were. Checks every category, since the
-        # fix was applied uniformly.
+        # preowned/renewed already were. Checks every category except Dad's,
+        # which allow second-hand on purpose: small iPhones are no longer
+        # sold new, and refurbs are most of what £400 buys with 16GB.
         for cat in _live_categories():
+            if cat["name"].endswith("for Dad"):
+                continue
             self.assertFalse(
                 df.matches_keywords(f"(Used) Some Product Deal for {cat['name']}",
                                      cat["include_keywords"], cat["exclude_keywords"]),
@@ -349,6 +353,14 @@ class ResolveRetailerLinkStatusTests(unittest.TestCase):
         self.assertIsNone(retailer_url)
         self.assertEqual(retailer_name, "Uswitch")
 
+    def test_bot_blocked_retailer_link_is_kept(self):
+        # Currys answers scripts with 403 on pages that open fine in a browser.
+        deal_page = mock.Mock(text='"merchantName":"Currys","linkCloakedItemMainButton":"https:\\/\\/hotukdeals.com\\/visit\\/1"')
+        blocked = mock.Mock(status_code=403, url="https://www.currys.co.uk/product/1", ok=False)
+        with mock.patch.object(df.requests, "get", side_effect=[deal_page, blocked]):
+            self.assertEqual(df.resolve_retailer_link("https://www.hotukdeals.com/deals/x"),
+                             ("https://www.currys.co.uk/product/1", "Currys"))
+
     def test_2xx_final_page_is_accepted(self):
         deal_page = mock.Mock(text='"merchantName":"Currys","linkCloakedItemMainButton":"https:\\/\\/hotukdeals.com\\/visit\\/1"')
         deal_page.raise_for_status = mock.Mock()
@@ -509,6 +521,108 @@ class SeenUrlsOrderingTests(unittest.TestCase):
             )
         finally:
             df.MAX_SEEN_PER_CATEGORY = old_cap
+
+
+def _card(thread_id=1, **overrides):
+    thread = {"threadId": str(thread_id), "titleSlug": f"deal-{thread_id}", "title": "ThinkPad 16GB 512GB Ryzen 7",
+              "type": "Deal", "price": 350, "nextBestPrice": None, "temperature": 120.6,
+              "isExpired": False, "listCardDescription": ""}
+    thread.update(overrides)
+    data = json.dumps({"name": "ThreadMainListItemNormalizer", "props": {"thread": thread}})
+    return f'<div data-vue3="{html.escape(data)}"></div>'
+
+
+def _scan(page, category):
+    gems, state = [], {}
+    with mock.patch.object(df.requests, "get", return_value=mock.Mock(text=page)), \
+            mock.patch.object(df, "resolve_retailer_link", return_value=(None, None)), \
+            redirect_stdout(io.StringIO()):
+        health = df.process_category(category, state, gems, {"remaining": 0})
+    return gems, state, health
+
+
+class EmbeddedThreadTests(unittest.TestCase):
+    """The data-vue3 card format hotukdeals moved to in late 2026."""
+
+    def test_reads_card(self):
+        page = _card(5, nextBestPrice=500) + '<div data-vue3="not json"></div>' + '<div data-vue3="{}"></div>'
+        deals = df.extract_threads(BeautifulSoup(page, "html.parser"))
+        self.assertEqual(len(deals), 1)
+        self.assertEqual(deals[0]["url"], "https://www.hotukdeals.com/deals/deal-5-5")
+        self.assertEqual((deals[0]["price"], deals[0]["original_price"]), (350, 500))
+
+    def test_zero_price_is_unknown_and_discussions_skipped(self):
+        page = _card(1, price=0) + _card(2, type="Discussion")
+        deals = df.extract_threads(BeautifulSoup(page, "html.parser"))
+        self.assertEqual([d["price"] for d in deals], [None])
+
+    def test_expired_not_flagged_but_counts_for_health(self):
+        gems, state, health = _scan(_card(1, isExpired=True), _live_category("Laptop for Dad"))
+        self.assertEqual(gems, [])
+        self.assertEqual(health["listings_found"], 1)
+        self.assertEqual(state["Laptop for Dad"]["seen_urls"], [])
+
+    def test_category_is_capped_to_hottest(self):
+        page = "".join(_card(i, temperature=i) for i in range(1, 11))
+        gems, _, _ = _scan(page, {"name": "X", "source_url": "u", "max_price": 999, "max_gems": 2, "currency": "£"})
+        self.assertEqual([g["temperature"] for g in gems], [10, 9])
+
+
+class DadCategoryTests(unittest.TestCase):
+    def test_laptop_budget_and_ram_are_hard_limits(self):
+        page = (_card(1, title="ThinkPad 16GB 256GB i5-1245U")
+                + _card(2, title="ThinkPad 16GB 1TB i7-1265U", price=399)
+                + _card(3, title="Zenbook 16GB 1TB Ultra 7", price=401, temperature=5000, nextBestPrice=2000)
+                + _card(4, title="Vivobook 8GB 512GB Snapdragon X")
+                + _card(5, title="Laptop 16GB stand", price=20))
+        gems, _, _ = _scan(page, _live_category("Laptop for Dad"))
+        self.assertEqual([g["title"][-8:] for g in gems], ["i7-1265U", "i5-1245U"])
+
+    def test_small_iphones_only(self):
+        page = (_card(1, title="Apple iPhone 13 Mini 128GB Refurbished", price=210)
+                + _card(2, title="Apple iPhone 15 128GB", price=250)
+                + _card(3, title="iPhone 13 Mini Silicone", price=9)
+                + _card(4, title="iPhone 13 Mini 256GB", price=340))
+        gems, _, _ = _scan(page, _live_category("Small iPhone for Dad"))
+        self.assertEqual([g["price_str"] for g in gems], ["£210.00"])
+
+
+class LaptopSpecTests(unittest.TestCase):
+    def test_real_titles(self):
+        for title, ram, storage in [
+            ("Lenovo IdeaPad Slim 3, Snapdragon X, 16GB RAM, 256GB SSD, 15.3 inch", 16, 256),
+            ("Asus Vivobook Core 5 210H RTX5050 8GB 16GB DDR5 512GB 144Hz", 16, 512),
+            ("ASUS 14 Chromebook MediaTek Kompanio, 4GB RAM, 64GB", 4, None),
+            ("LG Gram Core Ultra X7 358H, 32GB, 512GB, 1.2kg", 32, 512),
+            ("Acer Nitro V16 Ryzen AI 7 16GB 1TB RTX 5070", 16, 1024),
+            ("Apple MacBook Air M5 chip 512GB 16gb ram", 16, 512),
+        ]:
+            with self.subTest(title=title):
+                specs = df.parse_laptop_specs(title)
+                self.assertEqual((specs["ram_gb"], specs["storage_gb"]), (ram, storage))
+
+    def test_newer_cpu_scores_higher(self):
+        score = lambda t: df.parse_laptop_specs(t)["cpu_score"]
+        self.assertGreater(score("Ryzen 7 PRO 6850U"), score("Ryzen 5 5500U"))
+        self.assertGreater(score("Core i5-1245U"), score("Core i5 8350U"))
+
+
+class DigestFailureTests(unittest.TestCase):
+    def _run(self, sent):
+        def fake(category, state, gems, budget):
+            gems.append({"category": "X"})
+            return {"name": "X", "source_url": "u", "fetch_ok": True, "listings_found": 9, "detail": None}
+        with mock.patch.object(df, "load_json", side_effect=[[{"name": "X"}], {}]), \
+                mock.patch.object(df, "process_category", side_effect=fake), \
+                mock.patch.object(df, "send_digest_email", return_value=sent), \
+                mock.patch.object(df, "save_json") as save, redirect_stdout(io.StringIO()):
+            return df.main(), save.called
+
+    def test_failed_email_does_not_mark_deals_seen(self):
+        self.assertEqual(self._run(False), (1, False))
+
+    def test_sent_email_saves_state(self):
+        self.assertEqual(self._run(True), (None, True))
 
 
 if __name__ == "__main__":
