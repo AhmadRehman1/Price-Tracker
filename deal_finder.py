@@ -151,6 +151,108 @@ def find_deal_links(soup, base_url):
     return links
 
 
+def extract_threads(soup):
+    """Read deals from the JSON hotukdeals embeds for each card.
+
+    Since late 2026 the listing HTML is only a loading skeleton with no
+    /deals/ links at all; each card's real data sits in a data-vue3
+    attribute as {"props": {"thread": {...}}}. That gives exact prices,
+    community temperature and expiry instead of guesses from page text.
+    Returns [] if the format isn't present, so callers can fall back to
+    find_deal_links()."""
+    deals = {}
+    for el in soup.find_all(attrs={"data-vue3": True}):
+        try:
+            thread = json.loads(el["data-vue3"])["props"]["thread"]
+            title, thread_id = thread["title"], str(thread["threadId"])
+            slug = thread["titleSlug"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if thread.get("type") not in (None, "Deal", "Voucher"):
+            continue  # discussions, feedback threads etc.
+        # 0 means "free" or "not given", neither of which is a price to compare.
+        price = thread.get("price") or None
+        original = thread.get("nextBestPrice") or None
+        if price and original and original <= price:
+            original = None
+        deals[thread_id] = {
+            "title": title,
+            "url": f"https://www.hotukdeals.com/deals/{slug}-{thread_id}",
+            "price": price,
+            "original_price": original,
+            "temperature": thread.get("temperature"),
+            "expired": bool(thread.get("isExpired") or thread.get("isGone")),
+            "description": thread.get("listCardDescription") or "",
+        }
+    return list(deals.values())
+
+
+# --- Laptop specs -----------------------------------------------------------
+_GPU_RE = re.compile(r"\b(?:RTX|GTX|RX)\s?\d{3,4}\w*(?:\s?Ti)?(?:\s?\(?\d+\s?GB\)?)?", re.IGNORECASE)
+_LABELLED_RAM_RE = re.compile(
+    r"\b(\d{1,3})\s?GB\s?(?:of\s)?(?:(?:LP)?DDR\dX?|RAM|(?:unified\s)?memory)", re.IGNORECASE)
+_SIZE_RE = re.compile(r"\b(\d{1,4})\s?(GB|TB)\b(\s?(?:SSD|eMMC|UFS|eUFS|NVMe|storage|HDD))?", re.IGNORECASE)
+RAM_SIZES = (4, 8, 12, 16, 18, 24, 32, 36, 48, 64, 96, 128)
+
+# Rough everyday-speed order, 0-100. Titles rarely carry enough to do better,
+# and it only sorts deals; it never decides whether one is shown. First match
+# wins, so put specific patterns first.
+CPU_TIERS = [(re.compile(pattern, re.IGNORECASE), score) for pattern, score in (
+    (r"\bM[3-9]\b(?=.*(?:Apple|MacBook))|(?:Apple|MacBook).*\bM[3-9]\b", 90),
+    (r"(?:Apple|MacBook).*\bM[12]\b", 75),
+    (r"Ryzen AI (?:9|7)|Ultra (?:X?[79])|Snapdragon X2|Core i9|\bi9-", 85),
+    (r"Ryzen AI 5|Ultra 5|Snapdragon X", 72),
+    (r"(?:Ryzen 7|R7)\D{0,8}[6-9]\d{3}|Core 7\b|i7-1[2-4]\d", 74),
+    (r"(?:Ryzen 5|R5)\D{0,8}[6-9]\d{3}|Core 5\b|i5-1[2-4]\d", 64),
+    (r"(?:Ryzen 7|R7)\D{0,8}5\d{3}|i7-11\d", 60),
+    (r"(?:Ryzen 5|R5)\D{0,8}5\d{3}|i5-11\d", 52),
+    (r"Ryzen 7|\bi7\b", 48),
+    (r"Ryzen 5|\bi5\b", 42),
+    (r"Core 3\b|\bi3\b|Ryzen 3", 30),
+    (r"Celeron|Pentium|\bN\d{2,3}\b|Athlon|MediaTek|Kompanio", 10),
+)]
+
+
+def parse_laptop_specs(text):
+    """Best-effort {"ram_gb", "storage_gb", "cpu_score"}; None where unknown."""
+    text = _GPU_RE.sub(" ", text)
+    ram = None
+    labelled = _LABELLED_RAM_RE.search(text)
+    if labelled:
+        ram = int(labelled.group(1))
+    storage = []
+    for match in _SIZE_RE.finditer(text):
+        size = int(match.group(1)) * (1024 if match.group(2).upper() == "TB" else 1)
+        if match.group(3) or size > 128:
+            storage.append(size)
+        elif ram is None and size in RAM_SIZES:
+            ram = size
+        elif size == 128:
+            storage.append(size)
+    cpu = next((score for pattern, score in CPU_TIERS if pattern.search(text)), None)
+    return {"ram_gb": ram, "storage_gb": max(storage) if storage else None, "cpu_score": cpu}
+
+
+def specs_summary(specs):
+    parts = []
+    if specs["ram_gb"]:
+        parts.append(f"{specs['ram_gb']}GB RAM")
+    if specs["storage_gb"]:
+        size = specs["storage_gb"]
+        parts.append(f"{size // 1024}TB storage" if size >= 1024 else f"{size}GB storage")
+    if specs["cpu_score"] is not None:
+        parts.append(f"CPU {specs['cpu_score']}/100")
+    return ", ".join(parts)
+
+
+def laptop_rank(specs):
+    """CPU first, then storage: each doubling above 256GB is worth 8 CPU points."""
+    storage_steps = {512: 8, 1024: 16, 2048: 24}
+    size = specs["storage_gb"] or 0
+    bonus = max((points for step, points in storage_steps.items() if size >= step), default=0)
+    return (specs["cpu_score"] or 0) + bonus
+
+
 def nearby_text(anchor_tag):
     """Grab text from the link's container (title + description + price) so
     we can find price mentions that live outside the <a> tag itself.
@@ -256,6 +358,12 @@ def extract_temperature(text):
 
 def evaluate_deal(title, current_price, original_price, temperature, category):
     reasons = []
+    # Hard limits: no discount or community heat can override these.
+    if category.get("strict_budget") and (current_price is None or current_price > category["max_price"]):
+        return []
+    if current_price is not None and current_price < category.get("min_price", 0):
+        return []  # an accessory, not the thing itself
+
     if current_price is not None and current_price <= category["max_price"]:
         reasons.append(f"cheap: {category['currency']}{current_price:.2f} <= threshold {category['currency']}{category['max_price']:.2f}")
 
@@ -318,7 +426,10 @@ def resolve_retailer_link(deal_url):
     # a link the reader will actually click), so reject any non-2xx final
     # page the same way a failed redirect already is, falling back to the
     # hotukdeals thread instead.
-    if not redirect_resp.ok:
+    #
+    # Only 404/410/5xx count as dead, though: Currys, AO and others answer
+    # scripts with 403/429 on pages that open fine in a normal browser.
+    if not redirect_resp.ok and redirect_resp.status_code not in (401, 403, 429):
         print(f"  [!] Retailer redirect landed on a {redirect_resp.status_code} page: {redirect_resp.url[:80]}")
         return None, retailer_name
 
@@ -328,7 +439,7 @@ def resolve_retailer_link(deal_url):
 
 
 def build_gem_entry(category_name, title, url, current_price, original_price, temperature, reasons,
-                     currency, retailer_url=None, retailer_name=None, retailer_price_note=None):
+                     currency, retailer_url=None, retailer_name=None, retailer_price_note=None, rank=None):
     price_str = f"{currency}{current_price:.2f}" if current_price is not None else "price unclear"
     discount_pct = None
     original_price_str = None
@@ -355,6 +466,7 @@ def build_gem_entry(category_name, title, url, current_price, original_price, te
         # None whenever the retailer's live price couldn't be fetched or
         # extracted — never treated as a discrepancy, just "unverified".
         "retailer_price_note": retailer_price_note,
+        "rank": rank,  # only set for categories with laptop_specs on
     }
 
 
@@ -409,11 +521,17 @@ def debug_temperature_markup(raw_html, max_snippets=5):
 # same run's time budget.
 MAX_RETAILER_PRICE_CHECKS_PER_RUN = 20
 
+# Best deals kept per category per run (override with "max_gems"). With exact
+# prices on every listing, far more deals qualify than anyone would read: the
+# first live test found 178. The rest are marked seen, not queued for later.
+MAX_GEMS_PER_CATEGORY = 6
+
 
 def process_category(category, state, all_gems, retailer_price_budget):
     name = category["name"]
     source_url = category["source_url"]
-    print(f"Scanning: {name} ({source_url})")
+    source_urls = [source_url] + category.get("extra_source_urls", [])
+    print(f"Scanning: {name} ({', '.join(source_urls)})")
     cat_state = state.setdefault(name, {"seen_urls": []})
     # Kept as an ordered list (oldest-seen first), not just a set: the old
     # code tracked `seen` purely as a set and trimmed with `list(seen)[-N:]`,
@@ -427,24 +545,33 @@ def process_category(category, state, all_gems, retailer_price_budget):
     seen_order = list(cat_state["seen_urls"])
     seen = set(seen_order)
 
-    try:
-        resp = requests.get(source_url, headers=HEADERS, timeout=20)
-        resp.raise_for_status()
-    except requests.RequestException as e:
-        print(f"  [!] Failed to fetch listing page: {e}")
+    deals, errors = {}, []
+    for page_url in source_urls:
+        try:
+            resp = requests.get(page_url, headers=HEADERS, timeout=20)
+            resp.raise_for_status()
+        except requests.RequestException as e:
+            print(f"  [!] Failed to fetch listing page: {e}")
+            errors.append(str(e))
+            continue
+        debug_temperature_markup(resp.text)
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for deal in extract_threads(soup) or find_deal_links(soup, page_url):
+            deals.setdefault(deal["url"], deal)
+    if errors:
+        # Any failed page is reported, but only after using the ones that worked.
+        print(f"  [!] {len(errors)} of {len(source_urls)} page(s) failed.")
+    if len(errors) == len(source_urls):
         return {"name": name, "source_url": source_url, "fetch_ok": False,
-                "listings_found": 0, "detail": str(e)}
-
-    debug_temperature_markup(resp.text)
-
-    soup = BeautifulSoup(resp.text, "html.parser")
-    deal_links = find_deal_links(soup, category["source_url"])
-    print(f"  Found {len(deal_links)} deal links on the page.")
+                "listings_found": 0, "detail": "; ".join(errors)}
+    deal_links = list(deals.values())
+    print(f"  Found {len(deal_links)} deals.")
 
     temperatures_seen = []
     new_gems = 0
+    candidates = []
     for deal in deal_links:
-        if deal["url"] in seen:
+        if deal["url"] in seen or deal.get("expired"):
             continue
 
         if not matches_keywords(deal["title"], category.get("include_keywords", []),
@@ -452,12 +579,29 @@ def process_category(category, state, all_gems, retailer_price_budget):
             continue
 
         try:
-            text = nearby_text(deal["anchor"])
-            current_price, original_price = extract_prices(text)
-            temperature = extract_temperature(text)
+            if "anchor" in deal:  # old-style page: guess from surrounding text
+                text = nearby_text(deal["anchor"])
+                current_price, original_price = extract_prices(text)
+                temperature = extract_temperature(text)
+            else:
+                current_price, original_price = deal["price"], deal["original_price"]
+                temperature = deal["temperature"]
+                if temperature is not None:
+                    temperature = round(temperature)
             if temperature is not None:
                 temperatures_seen.append(temperature)
             reasons = evaluate_deal(deal["title"], current_price, original_price, temperature, category)
+            rank = None
+            if reasons and category.get("laptop_specs"):
+                specs = parse_laptop_specs(deal["title"])
+                if specs["ram_gb"] is None or specs["storage_gb"] is None:
+                    extra = parse_laptop_specs(deal.get("description", ""))
+                    specs = {k: v if v is not None else extra[k] for k, v in specs.items()}
+                if (specs["ram_gb"] or 0) < category.get("min_ram_gb", 0):
+                    reasons = []
+                else:
+                    rank = laptop_rank(specs)
+                    reasons.insert(0, specs_summary(specs))
         except Exception as e:
             # One malformed listing shouldn't take down the whole run — skip it,
             # leave it unmarked in `seen` so it gets another chance next time.
@@ -470,45 +614,53 @@ def process_category(category, state, all_gems, retailer_price_budget):
             seen_order.append(deal["url"])
 
         if reasons:
-            print(f"  [+] Gem: {deal['title'][:70]} -> {reasons}")
-            retailer_url, retailer_name = resolve_retailer_link(deal["url"])
-            if retailer_url:
-                print(f"      -> retailer link resolved: {retailer_name or '?'} ({retailer_url[:80]})")
+            candidates.append((deal, current_price, original_price, temperature, reasons, rank))
+
+    # Best first: laptop specs where scored, then community heat.
+    candidates.sort(key=lambda c: (-(c[5] or 0), -(c[3] or 0)))
+    max_gems = category.get("max_gems", MAX_GEMS_PER_CATEGORY)
+    if len(candidates) > max_gems:
+        print(f"  {len(candidates)} deals qualified, keeping the best {max_gems}.")
+    for deal, current_price, original_price, temperature, reasons, rank in candidates[:max_gems]:
+        print(f"  [+] Gem: {deal['title'][:70]} -> {reasons}")
+        retailer_url, retailer_name = resolve_retailer_link(deal["url"])
+        if retailer_url:
+            print(f"      -> retailer link resolved: {retailer_name or '?'} ({retailer_url[:80]})")
+        else:
+            print(f"      -> couldn't resolve a retailer link, linking to hotukdeals instead")
+
+        if is_low_trust_retailer(retailer_name, retailer_url):
+            print(f"      -> dropping: low-trust marketplace ({retailer_name or retailer_url})")
+            continue
+
+        retailer_price_note = None
+        if retailer_url and retailer_price_budget["remaining"] <= 0:
+            print(f"      -> skipping retailer price check, run budget "
+                  f"({MAX_RETAILER_PRICE_CHECKS_PER_RUN}) already used up this run")
+        elif retailer_url:
+            # Only ever attempted for gems that already qualified — this
+            # is deliberately not a bulk-scraping feature. A failure
+            # here (missing Playwright install, browser/network error,
+            # nothing extractable from the page) degrades to "no note"
+            # and never affects whether the gem gets flagged or emailed.
+            retailer_price_budget["remaining"] -= 1
+            try:
+                retailer_price, price_source = get_retailer_price(retailer_url)
+            except Exception as e:
+                print(f"      -> retailer price check crashed ({type(e).__name__}: {e}), skipping")
+                retailer_price, price_source = None, None
+            if retailer_price is not None:
+                print(f"      -> retailer's live price ({price_source}): {category['currency']}{retailer_price:.2f}")
+                retailer_price_note = compare_to_retailer_price(current_price, retailer_price)
             else:
-                print(f"      -> couldn't resolve a retailer link, linking to hotukdeals instead")
+                print(f"      -> couldn't verify retailer's live price")
 
-            if is_low_trust_retailer(retailer_name, retailer_url):
-                print(f"      -> dropping: low-trust marketplace ({retailer_name or retailer_url})")
-                continue
-
-            retailer_price_note = None
-            if retailer_url and retailer_price_budget["remaining"] <= 0:
-                print(f"      -> skipping retailer price check, run budget "
-                      f"({MAX_RETAILER_PRICE_CHECKS_PER_RUN}) already used up this run")
-            elif retailer_url:
-                # Only ever attempted for gems that already qualified — this
-                # is deliberately not a bulk-scraping feature. A failure
-                # here (missing Playwright install, browser/network error,
-                # nothing extractable from the page) degrades to "no note"
-                # and never affects whether the gem gets flagged or emailed.
-                retailer_price_budget["remaining"] -= 1
-                try:
-                    retailer_price, price_source = get_retailer_price(retailer_url)
-                except Exception as e:
-                    print(f"      -> retailer price check crashed ({type(e).__name__}: {e}), skipping")
-                    retailer_price, price_source = None, None
-                if retailer_price is not None:
-                    print(f"      -> retailer's live price ({price_source}): {category['currency']}{retailer_price:.2f}")
-                    retailer_price_note = compare_to_retailer_price(current_price, retailer_price)
-                else:
-                    print(f"      -> couldn't verify retailer's live price")
-
-            all_gems.append(build_gem_entry(
-                name, deal["title"], deal["url"], current_price, original_price, temperature, reasons,
-                category["currency"], retailer_url=retailer_url, retailer_name=retailer_name,
-                retailer_price_note=retailer_price_note,
-            ))
-            new_gems += 1
+        all_gems.append(build_gem_entry(
+            name, deal["title"], deal["url"], current_price, original_price, temperature, reasons,
+            category["currency"], retailer_url=retailer_url, retailer_name=retailer_name,
+            retailer_price_note=retailer_price_note, rank=rank,
+        ))
+        new_gems += 1
 
     # Observability for TEMPERATURE_RE's live accuracy (see its comment above)
     # — the first thing to check in the run log if hot-deal gems never show up.
@@ -526,7 +678,7 @@ def process_category(category, state, all_gems, retailer_price_budget):
         print("  No new gems this run.")
 
     return {"name": name, "source_url": source_url, "fetch_ok": True,
-            "listings_found": len(deal_links), "detail": None}
+            "listings_found": len(deal_links), "detail": "; ".join(errors) or None}
 
 
 # No externally-loaded webfont: an HTML email fetching a remote resource
@@ -764,7 +916,7 @@ def _render_html_digest(by_category, total, timestamp, top_gem):
 <tr><td style="padding:22px 32px 28px 32px;background-color:{PAGE_BG};border-top:1px solid {BORDER};">
   <div style="font-size:11px;color:{TEXT_MUTED};line-height:1.6;font-family:{FONT_STACK};">
     Prices are parsed from hotukdeals listings and may be inaccurate — always confirm on the retailer's page before buying.<br>
-    Sent automatically by deal_finder.py, twice daily at 6am and 6pm (UK time).
+    Sent automatically by deal_finder.py, twice a day.
   </div>
 </td></tr>
 </table>
@@ -788,7 +940,8 @@ def send_digest_email(all_gems):
     # community temperature first among those (falls back to page order,
     # i.e. no reordering, when temperature is unknown for all of them).
     for gems in by_category.values():
-        gems.sort(key=lambda g: (g["discount_pct"] is None, -(g["discount_pct"] or 0), -(g["temperature"] or 0)))
+        # Laptop categories sort by best CPU + storage before any of that.
+        gems.sort(key=lambda g: (-(g["rank"] or 0), g["discount_pct"] is None, -(g["discount_pct"] or 0), -(g["temperature"] or 0)))
 
     top_gem = max(
         (g for g in all_gems if g["discount_pct"] is not None),
@@ -814,7 +967,7 @@ def send_digest_email(all_gems):
 
     text_body = _render_text_digest(by_category, total, timestamp)
     html_body = _render_html_digest(by_category, total, timestamp, top_gem)
-    send_email(subject, text_body, html_body=html_body)
+    return send_email(subject, text_body, html_body=html_body)
 
 
 def _health_problems(health):
@@ -940,11 +1093,14 @@ def main():
     retailer_price_budget = {"remaining": MAX_RETAILER_PRICE_CHECKS_PER_RUN}
     health = [process_category(category, state, all_gems, retailer_price_budget) for category in categories]
 
+    # Only remember deals once the email about them has gone out. Saving first
+    # meant a failed send lost those deals for good.
+    if all_gems and not send_digest_email(all_gems):
+        print("::error::Digest not sent, so these deals will be retried next run.")
+        return 1
     save_json(STATE_FILE, state)
 
-    if all_gems:
-        send_digest_email(all_gems)
-    else:
+    if not all_gems:
         print("No new gems across any category this run.")
         send_status_ping(health)
 

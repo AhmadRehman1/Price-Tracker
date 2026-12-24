@@ -13,7 +13,7 @@ doing all the work for now. Each flagged gem also gets its retailer's own
 live price checked against what hotukdeals claims, via a real headless
 browser — see "Retailer price verification".
 
-Runs free on GitHub Actions twice a day, 6am and 6pm UK time — no server,
+Runs free on GitHub Actions twice a day, morning and evening — no server,
 no laptop that has to stay on — and emails you via `notify.py`. ("Free"
 with one optional exception — see
 "Retailer price verification" for the one piece of this project with any
@@ -24,6 +24,34 @@ real, if likely small, recurring cost, and it's off unless you turn it on.)
 > time) and got deleted rather than left as dead code a future change might
 > trip over. If you want that back — watching one exact product page and
 > its price — say so and it's a small, self-contained script to re-add.
+
+## December 2026: what broke, and Dad's searches
+
+**Read this before the older notes below; where they disagree, this wins.**
+
+- **The schedule skipped itself.** Runs only did work if the UK clock read
+  exactly 6am/6pm. GitHub started firing them hours late in late August, so
+  almost every run did nothing and still showed green. The check is gone.
+- **hotukdeals changed its pages.** Listings no longer contain deal links,
+  so runs found 0 deals. `extract_threads()` now reads the JSON embedded in
+  each card, which gives exact prices, expiry and a working community
+  temperature. The old link scraping remains as a fallback.
+- **Good shop links were dropped.** Shops like Currys answer scripts with
+  403, which was treated as a dead page. Only truly dead pages are now.
+- **A failed email lost its deals.** They're now retried on the next run.
+
+Dad's two categories come first in `watch_categories.json`:
+
+- **Laptop for Dad**: at least 16GB RAM, £400 at most, refurbished allowed,
+  sorted by CPU and storage. The CPU score is a rough guide read from the
+  title, not a benchmark.
+- **Small iPhone for Dad**: iPhone 13 mini, 12 mini or SE, £300 at most.
+  There is no iPhone 14 mini; the 13 mini was the last one.
+
+Settings they use, available to any category: `extra_source_urls`,
+`min_price` (filters out accessories), `strict_budget` (nothing over
+`max_price`, however discounted or popular), `laptop_specs`, `min_ram_gb`
+and `max_gems`.
 
 ## Public or private repo?
 
@@ -72,7 +100,7 @@ the bottom → **Change visibility** → **Make private**.
    the first run.
 
 5. **Enable Actions** if prompted (Actions tab → "I understand, enable").
-   The workflow runs automatically twice a day, 6am/6pm UK time, or you
+   The workflow runs automatically twice a day (GitHub can start it hours late), or you
    can trigger it manually: Actions → Price Check → Run workflow.
 
 ## How it works
@@ -971,19 +999,14 @@ for its actual listing.
 - **Blocked/CAPTCHA'd**: some sites (especially Amazon on repeated automated
   hits) may occasionally block the scraper. If a category errors out, it's
   skipped for that run and retried next time — it won't crash the others.
-- **Too many/few alerts**: the workflow fires at 6am/6pm UK local time
-  year-round — since cron itself is UTC-only and can't follow the
-  BST/GMT clock change, `.github/workflows/price-check.yml` schedules
-  four UTC firings (`0 5,6,17,18 * * *`, covering both DST offsets'
-  mappings of those two local times) and a "Check UK local time" step
-  skips the two that aren't actually 6am/6pm in `Europe/London` right
-  now, so only 2 runs a day do real work either way. (This was briefly
-  every 4 hours — see "2026-08-17: back to 6am/6pm" below for why that
-  was reverted the same day.) To change the times/frequency, or run on
-  a plain interval instead (no DST-awareness needed), replace the cron
-  line and the `target` list in the "Check UK local time" step — an
-  interval schedule like `0 */6 * * *` doesn't need the local-time gate
-  at all, since it isn't trying to hit fixed wall-clock times.
+- **Too many/few alerts**: each category sends its best 6 deals per run
+  (`max_gems` in `watch_categories.json` changes that). The workflow runs
+  at 6:17 and 18:17 UTC, but GitHub often starts it hours late. That's
+  harmless: every run does the scan whenever it starts.
+- **Every run fails in seconds with no log**: open the run and read the
+  annotation. "Recent account payments have failed or your spending limit
+  needs to be increased" is a GitHub billing block, fixed under GitHub →
+  Settings → Billing & plans. No code change can get past it.
 - **No email arriving**: check the Actions run's **summary page** first — a
   missing secret or failed SMTP send shows up there as a yellow/red
   annotation (`notify.py` names exactly which secret is missing, or the

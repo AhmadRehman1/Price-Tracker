@@ -2,20 +2,12 @@ name: Price Check
 
 on:
   schedule:
-    # Back to 6am/6pm UK local only, reverted 2026-08-17 — every-4-hours
-    # was tried (see commit history) but most of those extra firings just
-    # re-confirmed "nothing new" rather than catching genuinely new deals,
-    # given how category expansion/threshold work already broadened what
-    # counts as a gem; two well-timed digests a day beat six mostly-empty
-    # ones. Explicit ask: "keep it to the 6pm/6am timings."
-    #
-    # cron is UTC-only and can't itself follow UK clock changes, so this
-    # fires at every UTC hour either DST state could need for those two
-    # times — GMT (winter, UTC+0): 6/18 UTC; BST (summer, UTC+1): 5/17 UTC
-    # — and the "Check UK local time" step below skips the two that aren't
-    # actually 6am/6pm in Europe/London right now, so only 2 runs/day ever
-    # do real work either way.
-    - cron: "0 5,6,17,18 * * *"
+    # Twice a day, 6:17 and 18:17 UTC (an hour later on the clock in summer).
+    # GitHub often starts scheduled runs hours late. An earlier version only
+    # did real work if the UK clock read exactly 6am/6pm, so from late August
+    # 2026 nearly every run skipped itself while still showing green. Every
+    # run now does the scan, however late it starts. Don't re-add a time gate.
+    - cron: "17 6,18 * * *"
   workflow_dispatch:   # lets you trigger a run manually from the Actions tab
     inputs:
       debug_temperature:
@@ -59,23 +51,6 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7
 
-      - name: Check UK local time
-        id: localtime
-        run: |
-          hour=$(TZ=Europe/London date +%H)
-          run_now=false
-          for target in 06 18; do
-            if [ "$hour" = "$target" ]; then
-              run_now=true
-            fi
-          done
-          echo "run_now=$run_now" >> "$GITHUB_OUTPUT"
-          if [ "$run_now" = "true" ]; then
-            echo "It's ${hour}:00 in the UK — this is a real run."
-          else
-            echo "It's ${hour}:00 in the UK, not 6am/6pm — this is the other DST offset's cron firing, skipping."
-          fi
-
       - name: Determine run mode
         id: mode
         run: |
@@ -86,13 +61,11 @@ jobs:
           fi
 
       - name: Set up Python
-        if: steps.mode.outputs.probe == 'true' || github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        if: steps.mode.outputs.probe == 'true' || github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true'
         run: pip install -r requirements.txt
 
       - name: Probe candidate new sources
@@ -114,14 +87,14 @@ jobs:
           https://www.vouchercodes.co.uk/
 
       - name: Cache Playwright browsers
-        if: steps.mode.outputs.probe == 'false' && (github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true')
+        if: steps.mode.outputs.probe == 'false'
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
 
       - name: Install Playwright Chromium
-        if: steps.mode.outputs.probe == 'false' && (github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true')
+        if: steps.mode.outputs.probe == 'false'
         # continue-on-error is deliberate: retailer price verification is a
         # bonus signal on top of the core price/discount scanning, not a
         # dependency of it (see retailer_price.py's broad exception
@@ -132,15 +105,15 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Run tests
-        if: steps.mode.outputs.probe == 'false' && (github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true')
+        if: steps.mode.outputs.probe == 'false'
         run: python -m unittest test_deal_finder test_retailer_price test_probe_source -v
 
       - name: Run deal finder
-        if: steps.mode.outputs.probe == 'false' && (github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true')
+        if: steps.mode.outputs.probe == 'false'
         run: python deal_finder.py
 
       - name: Commit updated state
-        if: steps.mode.outputs.probe == 'false' && (github.event_name == 'workflow_dispatch' || steps.localtime.outputs.run_now == 'true')
+        if: steps.mode.outputs.probe == 'false'
         uses: stefanzweifel/git-auto-commit-action@v7
         with:
           commit_message: "Update price state [skip ci]"
