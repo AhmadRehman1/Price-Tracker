@@ -26,33 +26,6 @@
     "currency": "£"
   },
   {
-    "name": "iPad (base)",
-    "source_url": "https://www.hotukdeals.com/tag/ipad",
-    "include_keywords": [],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "case", "cover", "keyboard", "pencil", "screen protector", "ipad air", "ipad pro", "ipad mini", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
-    "max_price": 380,
-    "min_discount_percent": 1,
-    "currency": "£"
-  },
-  {
-    "name": "iPad Air",
-    "source_url": "https://www.hotukdeals.com/tag/ipad",
-    "include_keywords": ["ipad air"],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)", "case", "cover", "keyboard", "pencil", "screen protector", "gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
-    "max_price": 580,
-    "min_discount_percent": 1,
-    "currency": "£"
-  },
-  {
-    "name": "Promotions",
-    "source_url": "https://www.hotukdeals.com/tag/ipad",
-    "include_keywords": ["gift card", "trade-in", "trade in", "student discount", "cashback", "voucher"],
-    "exclude_keywords": ["refurb", "refurbished", "preowned", "pre-owned", "renewed", "(used)"],
-    "max_price": 500,
-    "min_discount_percent": 101,
-    "currency": "£"
-  },
-  {
     "name": "Kitchenware",
     "source_url": "https://www.hotukdeals.com/tag/kitchen-appliances",
     "include_keywords": [],

@@ -1,6 +1,6 @@
 # Hidden-Gem Deal Finder
 
-`deal_finder.py` scans hotukdeals listings pages (e.g. the laptop or iPad
+`deal_finder.py` scans hotukdeals listings pages (e.g. the laptop or gaming
 category) and flags anything that's cheap outright *or* steeply
 discounted, even if you've never seen that exact listing before. Good
 for "find me something good" browsing rather than tracking one specific
@@ -47,6 +47,10 @@ Dad's two categories come first in `watch_categories.json`:
   title, not a benchmark.
 - **Small iPhone for Dad**: iPhone 13 mini, 12 mini or SE, £300 at most.
   There is no iPhone 14 mini; the 13 mini was the last one.
+
+The iPad categories (`iPad (base)`, `iPad Air` and `Promotions`, which only
+read the iPad page) were removed in December 2026 once an iPad was bought.
+Notes about them below are history.
 
 Settings they use, available to any category: `extra_source_urls`,
 `min_price` (filters out accessories), `strict_budget` (nothing over
