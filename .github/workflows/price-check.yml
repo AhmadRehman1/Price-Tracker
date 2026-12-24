@@ -106,7 +106,7 @@ jobs:
 
       - name: Run tests
         if: steps.mode.outputs.probe == 'false'
-        run: python -m unittest test_deal_finder test_retailer_price test_probe_source -v
+        run: python -m unittest -v
 
       - name: Run deal finder
         if: steps.mode.outputs.probe == 'false'

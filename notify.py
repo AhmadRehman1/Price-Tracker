@@ -12,14 +12,15 @@ Required environment variables (set as GitHub Actions secrets):
 
 import os
 import smtplib
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
+from email.message import EmailMessage
+from email.utils import formataddr, formatdate, make_msgid
 
 SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
 SMTP_PORT = int(os.environ.get("SMTP_PORT", "587") or "587")
 SMTP_USERNAME = os.environ.get("SMTP_USERNAME", "").strip()
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "").strip()
 ALERT_EMAIL_TO = os.environ.get("ALERT_EMAIL_TO", "").strip()
+SENDER_NAME = "Hidden Gem Deals"
 
 REQUIRED_VARS = {
     "SMTP_HOST": SMTP_HOST,
@@ -29,9 +30,26 @@ REQUIRED_VARS = {
 }
 
 
-def send_email(subject, body, html_body=None):
-    """Send subject/body over SMTP. Pass html_body too for an HTML+plain-text
-    multipart message (clients that can't render HTML fall back to `body`)."""
+def build_message(subject, body, html_body=None, images=None):
+    """Plain text, plus optionally the HTML version and the photos it shows.
+    `images` is {content id: jpeg bytes}, matching the HTML's cid: links."""
+    msg = EmailMessage()
+    msg["Subject"] = " ".join(subject.split())  # a line break here is an error
+    msg["From"] = formataddr((SENDER_NAME, SMTP_USERNAME))
+    msg["To"] = ALERT_EMAIL_TO
+    msg["Date"] = formatdate()
+    msg["Message-ID"] = make_msgid(domain="deal-finder")
+    msg.set_content(body, cte="quoted-printable")
+    if html_body:
+        msg.add_alternative(html_body, subtype="html", cte="quoted-printable")
+        html_part = msg.get_payload()[-1]
+        for cid, data in (images or {}).items():
+            html_part.add_related(data, "image", "jpeg", cid=f"<{cid}>", disposition="inline")
+    return msg
+
+
+def send_email(subject, body, html_body=None, images=None):
+    """Send an email over SMTP. Returns whether it was sent."""
     missing = [name for name, value in REQUIRED_VARS.items() if not value]
     if missing:
         # ::warning:: is a GitHub Actions annotation — shows up on the run
@@ -39,22 +57,12 @@ def send_email(subject, body, html_body=None):
         print(f"::warning::Email not sent — missing secret(s): {', '.join(missing)}")
         return False
 
-    if html_body:
-        msg = MIMEMultipart("alternative")
-        msg.attach(MIMEText(body, "plain"))
-        msg.attach(MIMEText(html_body, "html"))
-    else:
-        msg = MIMEText(body, "plain")
-
-    msg["Subject"] = subject
-    msg["From"] = SMTP_USERNAME
-    msg["To"] = ALERT_EMAIL_TO
-
+    msg = build_message(subject, body, html_body, images)
     try:
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as server:
             server.starttls()
             server.login(SMTP_USERNAME, SMTP_PASSWORD)
-            server.sendmail(SMTP_USERNAME, [ALERT_EMAIL_TO], msg.as_string())
+            server.send_message(msg, from_addr=SMTP_USERNAME, to_addrs=[ALERT_EMAIL_TO])
         print(f"  [+] Email sent: {subject}")
         return True
     except (smtplib.SMTPException, OSError) as e:

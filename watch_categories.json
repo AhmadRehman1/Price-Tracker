@@ -1,6 +1,7 @@
 [
   {
     "name": "Laptop for Dad",
+    "pinned": true,
     "source_url": "https://www.hotukdeals.com/tag/laptop",
     "extra_source_urls": ["https://www.hotukdeals.com/tag/laptop?page=2", "https://www.hotukdeals.com/search?q=laptop+16gb", "https://www.hotukdeals.com/search?q=refurbished+laptop", "https://www.hotukdeals.com/search?q=thinkpad"],
     "include_keywords": [],
@@ -15,6 +16,7 @@
   },
   {
     "name": "Small iPhone for Dad",
+    "pinned": true,
     "source_url": "https://www.hotukdeals.com/tag/iphone",
     "extra_source_urls": ["https://www.hotukdeals.com/search?q=iphone+13+mini", "https://www.hotukdeals.com/search?q=iphone+12+mini", "https://www.hotukdeals.com/search?q=iphone+se"],
     "include_keywords": ["iphone 13 mini", "iphone 12 mini", "iphone se"],

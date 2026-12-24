@@ -232,22 +232,3 @@ def get_retailer_price(url):
         return None, None
     price = extract_retailer_price(html)
     return (price, source) if price is not None else (None, None)
-
-
-def compare_to_retailer_price(hotukdeals_price, retailer_price):
-    """Human-readable note on how the retailer's own live price compares to
-    hotukdeals' community-submitted one, or None if there's nothing to
-    compare (either side unknown). +/-3% tolerance absorbs rounding and
-    VAT-inclusive/exclusive display differences rather than flagging noise
-    as a discrepancy."""
-    if hotukdeals_price is None or retailer_price is None:
-        return None
-    diff_pct = (retailer_price - hotukdeals_price) / hotukdeals_price * 100
-    if abs(diff_pct) <= 3:
-        return f"retailer price confirmed: £{retailer_price:.2f}"
-    if diff_pct > 0:
-        return (
-            f"retailer's live price is higher than shown: £{retailer_price:.2f} "
-            f"(hotukdeals listing said £{hotukdeals_price:.2f})"
-        )
-    return f"retailer's live price is even lower: £{retailer_price:.2f}"

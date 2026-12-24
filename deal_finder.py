@@ -19,18 +19,19 @@ different source_url (e.g. https://www.hotukdeals.com/tag/keyboards).
 Run manually with:  python deal_finder.py
 """
 
-import html
 import json
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import requests
 from bs4 import BeautifulSoup
 
+import email_templates
 from notify import send_email
-from retailer_price import compare_to_retailer_price, get_retailer_price
+from retailer_price import get_retailer_price
 
 CATEGORIES_FILE = "watch_categories.json"
 STATE_FILE = "deal_state.json"
@@ -151,6 +152,18 @@ def find_deal_links(soup, base_url):
     return links
 
 
+def _photo(image):
+    """{"url", "width", "height"} for a small JPEG of a deal's photo, or None."""
+    if not image or not image.get("width") or not image.get("height"):
+        return None
+    name = image["name"]
+    return {
+        "url": f"https://images.hotukdeals.com/{image['path']}/{name}/re/200x200/qt/75/{name}.jpg",
+        "width": image["width"],
+        "height": image["height"],
+    }
+
+
 def extract_threads(soup):
     """Read deals from the JSON hotukdeals embeds for each card.
 
@@ -182,6 +195,13 @@ def extract_threads(soup):
             "original_price": original,
             "temperature": thread.get("temperature"),
             "expired": bool(thread.get("isExpired") or thread.get("isGone")),
+            "merchant": (thread.get("merchant") or {}).get("merchantName"),
+            "posted_at": thread.get("publishedAt"),
+            # A hidden code is only revealed on the post itself, so say that one
+            # is needed rather than print it.
+            "voucher_code": None if thread.get("isVoucherCodeHidden") else thread.get("voucherCode") or None,
+            "needs_code": bool(thread.get("voucherCode")),
+            "photo": _photo(thread.get("mainImage")),
             "description": thread.get("listCardDescription") or "",
         }
     return list(deals.values())
@@ -231,6 +251,15 @@ def parse_laptop_specs(text):
             storage.append(size)
     cpu = next((score for pattern, score in CPU_TIERS if pattern.search(text)), None)
     return {"ram_gb": ram, "storage_gb": max(storage) if storage else None, "cpu_score": cpu}
+
+
+def deal_specs(deal):
+    """Specs from the title, with gaps filled in from the description."""
+    specs = parse_laptop_specs(deal["title"])
+    if specs["ram_gb"] is None or specs["storage_gb"] is None:
+        extra = parse_laptop_specs(deal.get("description", ""))
+        specs = {k: v if v is not None else extra[k] for k, v in specs.items()}
+    return specs
 
 
 def specs_summary(specs):
@@ -438,35 +467,55 @@ def resolve_retailer_link(deal_url):
     return retailer_url, retailer_name
 
 
-def build_gem_entry(category_name, title, url, current_price, original_price, temperature, reasons,
-                     currency, retailer_url=None, retailer_name=None, retailer_price_note=None, rank=None):
-    price_str = f"{currency}{current_price:.2f}" if current_price is not None else "price unclear"
+def closest_over_budget(deals, category):
+    """The cheapest live deal that fits a search except for being up to 25%
+    over budget, or None. Shown for pinned searches that found no match, so
+    "nothing yet" also says how near the market is."""
+    limit = category["max_price"]
+    near = [
+        deal for deal in deals
+        if deal.get("price") and limit < deal["price"] <= limit * 1.25
+        and not deal.get("expired")
+        and matches_keywords(deal["title"], category.get("include_keywords", []), category.get("exclude_keywords", []))
+        and not is_low_trust_retailer(deal.get("merchant"), None)
+        and (not category.get("laptop_specs") or (deal_specs(deal)["ram_gb"] or 0) >= category.get("min_ram_gb", 0))
+    ]
+    if not near:
+        return None
+    deal = min(near, key=lambda d: d["price"])
+    return build_gem_entry(category, deal, deal["price"], deal["original_price"], deal["temperature"], [],
+                           retailer_name=deal.get("merchant"))
+
+
+def build_gem_entry(category, deal, current_price, original_price, temperature, reasons,
+                    retailer_url=None, retailer_name=None, shop_price=None, rank=None):
+    """Everything the emails need to know about one deal."""
     discount_pct = None
-    original_price_str = None
-    savings_str = None
     if current_price is not None and original_price and original_price > current_price:
         discount_pct = round((1 - current_price / original_price) * 100)
-        original_price_str = f"{currency}{original_price:.2f}"
-        savings_str = f"{currency}{original_price - current_price:.2f}"
     return {
-        "category": category_name,
-        "title": title,
-        "url": url,
-        "price_str": price_str,
-        "original_price_str": original_price_str,
+        "category": category["name"],
+        "currency": category["currency"],
+        "title": deal["title"],
+        "url": deal["url"],
+        "price": current_price,
+        "original_price": original_price if discount_pct is not None else None,
         "discount_pct": discount_pct,
-        "savings_str": savings_str,
         "temperature": temperature,
         "reasons": reasons,
         # Link to the real retailer page when we managed to resolve one;
         # otherwise fall back to the hotukdeals thread itself.
-        "link_url": retailer_url or url,
+        "link_url": retailer_url or deal["url"],
         "retailer_name": retailer_name,
         "retailer_resolved": retailer_url is not None,
         # None whenever the retailer's live price couldn't be fetched or
         # extracted — never treated as a discrepancy, just "unverified".
-        "retailer_price_note": retailer_price_note,
+        "shop_price": shop_price,
         "rank": rank,  # only set for categories with laptop_specs on
+        "posted_at": deal.get("posted_at"),
+        "voucher_code": deal.get("voucher_code"),
+        "needs_code": deal.get("needs_code", False),
+        "photo": deal.get("photo"),
     }
 
 
@@ -561,9 +610,13 @@ def process_category(category, state, all_gems, retailer_price_budget):
     if errors:
         # Any failed page is reported, but only after using the ones that worked.
         print(f"  [!] {len(errors)} of {len(source_urls)} page(s) failed.")
+    summary = {
+        "name": name, "source_url": source_url, "currency": category["currency"],
+        "pinned": category.get("pinned", False), "max_price": category["max_price"],
+        "min_ram_gb": category.get("min_ram_gb"), "closest": None,
+    }
     if len(errors) == len(source_urls):
-        return {"name": name, "source_url": source_url, "fetch_ok": False,
-                "listings_found": 0, "detail": "; ".join(errors)}
+        return {**summary, "fetch_ok": False, "listings_found": 0, "detail": "; ".join(errors)}
     deal_links = list(deals.values())
     print(f"  Found {len(deal_links)} deals.")
 
@@ -593,10 +646,7 @@ def process_category(category, state, all_gems, retailer_price_budget):
             reasons = evaluate_deal(deal["title"], current_price, original_price, temperature, category)
             rank = None
             if reasons and category.get("laptop_specs"):
-                specs = parse_laptop_specs(deal["title"])
-                if specs["ram_gb"] is None or specs["storage_gb"] is None:
-                    extra = parse_laptop_specs(deal.get("description", ""))
-                    specs = {k: v if v is not None else extra[k] for k, v in specs.items()}
+                specs = deal_specs(deal)
                 if (specs["ram_gb"] or 0) < category.get("min_ram_gb", 0):
                     reasons = []
                 else:
@@ -624,6 +674,7 @@ def process_category(category, state, all_gems, retailer_price_budget):
     for deal, current_price, original_price, temperature, reasons, rank in candidates[:max_gems]:
         print(f"  [+] Gem: {deal['title'][:70]} -> {reasons}")
         retailer_url, retailer_name = resolve_retailer_link(deal["url"])
+        retailer_name = retailer_name or deal.get("merchant")
         if retailer_url:
             print(f"      -> retailer link resolved: {retailer_name or '?'} ({retailer_url[:80]})")
         else:
@@ -633,7 +684,7 @@ def process_category(category, state, all_gems, retailer_price_budget):
             print(f"      -> dropping: low-trust marketplace ({retailer_name or retailer_url})")
             continue
 
-        retailer_price_note = None
+        shop_price = None
         if retailer_url and retailer_price_budget["remaining"] <= 0:
             print(f"      -> skipping retailer price check, run budget "
                   f"({MAX_RETAILER_PRICE_CHECKS_PER_RUN}) already used up this run")
@@ -641,24 +692,22 @@ def process_category(category, state, all_gems, retailer_price_budget):
             # Only ever attempted for gems that already qualified — this
             # is deliberately not a bulk-scraping feature. A failure
             # here (missing Playwright install, browser/network error,
-            # nothing extractable from the page) degrades to "no note"
+            # nothing extractable from the page) leaves shop_price as None
             # and never affects whether the gem gets flagged or emailed.
             retailer_price_budget["remaining"] -= 1
             try:
-                retailer_price, price_source = get_retailer_price(retailer_url)
+                shop_price, price_source = get_retailer_price(retailer_url)
             except Exception as e:
                 print(f"      -> retailer price check crashed ({type(e).__name__}: {e}), skipping")
-                retailer_price, price_source = None, None
-            if retailer_price is not None:
-                print(f"      -> retailer's live price ({price_source}): {category['currency']}{retailer_price:.2f}")
-                retailer_price_note = compare_to_retailer_price(current_price, retailer_price)
+            if shop_price is not None:
+                print(f"      -> retailer's live price ({price_source}): {category['currency']}{shop_price:.2f}")
             else:
                 print(f"      -> couldn't verify retailer's live price")
 
         all_gems.append(build_gem_entry(
-            name, deal["title"], deal["url"], current_price, original_price, temperature, reasons,
-            category["currency"], retailer_url=retailer_url, retailer_name=retailer_name,
-            retailer_price_note=retailer_price_note, rank=rank,
+            category, deal, current_price, original_price, temperature, reasons,
+            retailer_url=retailer_url, retailer_name=retailer_name,
+            shop_price=shop_price, rank=rank,
         ))
         new_gems += 1
 
@@ -677,297 +726,39 @@ def process_category(category, state, all_gems, retailer_price_budget):
     if new_gems == 0:
         print("  No new gems this run.")
 
-    return {"name": name, "source_url": source_url, "fetch_ok": True,
-            "listings_found": len(deal_links), "detail": "; ".join(errors) or None}
+    if summary["pinned"] and new_gems == 0:
+        summary["closest"] = closest_over_budget(deal_links, category)
+    return {**summary, "fetch_ok": True, "listings_found": len(deal_links),
+            "detail": "; ".join(errors) or None}
 
 
-# No externally-loaded webfont: an HTML email fetching a remote resource
-# (Google Fonts, tracking pixels, anything) is a well-known spam signal, and
-# it's what got the redesigned digest flagged as spam on its first real send
-# (the old plain-text version, with no external resources, always landed in
-# the inbox). This stack uses each platform's native UI font instead — San
-# Francisco on Apple, Segoe UI on Windows — which still reads as deliberate
-# and modern without any external request.
-FONT_STACK = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+def fetch_photos(gems):
+    """Download the deals' photos as {url: jpeg_bytes}, skipping any that fail.
+    They're sent inside the email rather than linked to: see email_templates."""
+    def fetch(url):
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=10)
+            resp.raise_for_status()
+        except requests.RequestException:
+            return None
+        # 200px JPEGs run to about 6KB; anything huge isn't the thumbnail.
+        return resp.content if resp.content[:2] == b"\xff\xd8" and len(resp.content) < 60_000 else None
 
-# Dark theme — a deliberate single-theme design, not a light theme with a
-# dark variant. Kept as module constants (not CSS variables — email clients
-# strip <style> blocks and don't support var(), so every color has to be a
-# literal inlined on the element). Every element sets both a background and
-# a text color explicitly, and the head declares color-scheme/supported-
-# color-schemes as "dark" only — both matter for email specifically:
-# clients that auto-invert content for a device's dark mode need to be told
-# "this is already dark, don't touch it," otherwise a deliberately-dark
-# design can get double-processed into something illegible.
-#
-# Black base, orange for action/urgency (price, buttons — "hot deal"
-# energy), emerald/teal for the "gem" half of the branding (discount
-# badges, header accent, the featured-deal card) — a jewel tone on black
-# reads like something worth digging for, which is the actual pitch here.
-PAGE_BG = "#0a0a0c"
-CARD_BG = "#151517"
-HEADER_BG = "#000000"
-HEADER_ACCENT = "#14b8a6"
-ACCENT = "#ff7a1a"
-TEXT_PRIMARY = "#f2f2f0"
-TEXT_SECONDARY = "#9a9a96"
-TEXT_MUTED = "#68685f"
-BORDER = "#28282a"
-DISCOUNT_BG = "#0d2e29"
-DISCOUNT_TEXT = "#2dd4bf"
-HERO_BG = "#0f2624"
-HERO_BORDER = "#14b8a6"
-HERO_TEXT = "#5eead4"
+    urls = list({g["photo"]["url"] for g in gems if g["photo"]})
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        photos = {url: data for url, data in zip(urls, pool.map(fetch, urls)) if data}
+    print(f"  {len(photos)} of {len(urls)} deal photos downloaded.")
+    return photos
 
 
-def _render_text_digest(by_category, total, timestamp):
-    """Plain-text fallback for clients that don't render HTML."""
-    lines = [
-        f"{total} hidden gem{'s' if total != 1 else ''} found across "
-        f"{len(by_category)} categor{'y' if len(by_category) == 1 else 'ies'} — {timestamp}",
-        "",
-    ]
-    for category_name, gems in by_category.items():
-        lines.append(f"=== {category_name} ({len(gems)}) ===")
-        for i, gem in enumerate(gems, 1):
-            retailer_tag = f" [{gem['retailer_name']}]" if gem["retailer_name"] else ""
-            lines.append(f"{i}. {gem['title']}{retailer_tag}")
-            if gem["discount_pct"] is not None:
-                lines.append(
-                    f"   {gem['price_str']} (was {gem['original_price_str']}, "
-                    f"{gem['discount_pct']}% off, save {gem['savings_str']})"
-                )
-            else:
-                lines.append(f"   {gem['price_str']}")
-            if gem["temperature"] is not None:
-                lines.append(f"   {gem['temperature']:g}° community heat")
-            lines.append(f"   {'; '.join(gem['reasons'])}")
-            if gem["retailer_price_note"]:
-                lines.append(f"   {gem['retailer_price_note']}")
-            lines.append(f"   {gem['link_url']}")
-            lines.append("")
-        lines.append("")
-    lines.append(
-        "Links go to the retailer when a real product link could be resolved, "
-        "otherwise to the hotukdeals listing. Prices are parsed automatically "
-        "and may be inaccurate — always confirm on the retailer's page before buying."
-    )
-    return "\n".join(lines).strip()
+def _send(message):
+    return send_email(message.subject, message.text, html_body=message.html, images=message.images)
 
 
-def _temperature_badge_html(gem):
-    """Small heat badge — only rendered when a temperature was actually
-    extracted (see TEMPERATURE_RE), separate from whether it was the reason
-    this gem qualified, since it's useful context either way."""
-    if gem["temperature"] is None:
-        return ""
-    return (
-        f'<td style="padding-left:9px;"><span style="display:inline-block;'
-        f'background-color:{HERO_BG};color:{HERO_TEXT};font-size:12px;'
-        f'font-weight:800;padding:4px 10px;border-radius:999px;'
-        f'white-space:nowrap;letter-spacing:0.01em;">&#128293; {gem["temperature"]:g}&deg;</span></td>'
-    )
-
-
-def _price_block_html(gem):
-    if gem["discount_pct"] is not None:
-        return f"""
-          <td style="font-size:24px;font-weight:800;color:{TEXT_PRIMARY};padding-right:9px;letter-spacing:-0.02em;">{html.escape(gem['price_str'])}</td>
-          <td style="font-size:14px;color:{TEXT_MUTED};text-decoration:line-through;padding-right:9px;">{html.escape(gem['original_price_str'])}</td>
-          <td><span style="display:inline-block;background-color:{DISCOUNT_BG};color:{DISCOUNT_TEXT};font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px;white-space:nowrap;letter-spacing:0.01em;">{gem['discount_pct']}% OFF</span></td>
-          {_temperature_badge_html(gem)}
-        """
-    return (
-        f'<td style="font-size:24px;font-weight:800;color:{TEXT_PRIMARY};letter-spacing:-0.02em;">{html.escape(gem["price_str"])}</td>'
-        f'{_temperature_badge_html(gem)}'
-    )
-
-
-def _cta_button_html(url, label="View deal"):
-    return f"""
-      <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:16px;"><tr>
-        <td style="border-radius:999px;background-color:{ACCENT};box-shadow:0 2px 8px rgba(255,122,26,0.35);">
-          <a href="{html.escape(url)}" style="display:inline-block;padding:11px 22px;font-size:13px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:999px;font-family:{FONT_STACK};letter-spacing:0.01em;">{label} &rarr;</a>
-        </td>
-      </tr></table>
-    """
-
-
-def _retailer_tag_html(gem):
-    """Small eyebrow label above the title naming the retailer, when known."""
-    if not gem["retailer_name"]:
-        return ""
-    return (
-        f'<div style="font-size:11px;font-weight:700;color:{ACCENT};'
-        f'text-transform:uppercase;letter-spacing:0.05em;margin-bottom:5px;'
-        f'font-family:{FONT_STACK};">{html.escape(gem["retailer_name"])}</div>'
-    )
-
-
-def _retailer_price_note_html(gem):
-    """Small line noting how the retailer's own live price compared to
-    hotukdeals' claimed price — only rendered when retailer_price_note is
-    set (i.e. the check actually ran and found something to say). Amber for
-    "higher than shown" (the discrepancy worth double-checking before
-    buying), teal for "confirmed" or "even lower" (good news either way)."""
-    note = gem["retailer_price_note"]
-    if not note:
-        return ""
-    color = ACCENT if "higher" in note else DISCOUNT_TEXT
-    return (
-        f'<div style="font-size:12px;color:{color};margin-top:5px;'
-        f'font-weight:600;font-family:{FONT_STACK};">{html.escape(note)}</div>'
-    )
-
-
-def _gem_card_html(gem):
-    title = html.escape(gem["title"])
-    reasons = html.escape("; ".join(gem["reasons"]))
-    cta_label = f"View at {gem['retailer_name']}" if gem["retailer_name"] else "View deal"
-
-    return f"""
-    <tr><td style="padding:0 32px 16px 32px;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid {BORDER};border-radius:12px;box-shadow:0 1px 4px rgba(0,0,0,0.35);">
-        <tr><td style="padding:20px 22px;">
-          {_retailer_tag_html(gem)}
-          <div style="font-size:15px;font-weight:600;color:{TEXT_PRIMARY};line-height:1.45;font-family:{FONT_STACK};">{title}</div>
-          <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>{_price_block_html(gem)}</tr></table>
-          <div style="font-size:12px;color:{TEXT_SECONDARY};margin-top:9px;font-family:{FONT_STACK};">{reasons}</div>
-          {_retailer_price_note_html(gem)}
-          {_cta_button_html(gem['link_url'], label=cta_label)}
-        </td></tr>
-      </table>
-    </td></tr>
-    """
-
-
-def _hero_html(top_gem):
-    """Featured card for the single best discount of the run, falling back to
-    the hottest community-voted deal if nothing has a known discount —
-    skipped entirely only if neither signal is available for anything."""
-    if top_gem is None:
-        return ""
-    title = html.escape(top_gem["title"])
-    category = html.escape(top_gem["category"])
-    eyebrow = f"{category} &middot; {html.escape(top_gem['retailer_name'])}" if top_gem["retailer_name"] else category
-    reasons = html.escape("; ".join(top_gem["reasons"]))
-    cta_label = f"Grab this deal at {top_gem['retailer_name']}" if top_gem["retailer_name"] else "Grab this deal"
-    return f"""
-    <tr><td style="padding:28px 32px 4px 32px;">
-      <span style="display:inline-block;background-color:{HEADER_BG};color:{HERO_TEXT};font-size:11px;font-weight:800;padding:5px 12px;border-radius:999px;letter-spacing:0.04em;text-transform:uppercase;font-family:{FONT_STACK};border:1px solid {HERO_BORDER};">&#9733; Best deal this run</span>
-    </td></tr>
-    <tr><td style="padding:12px 32px 0 32px;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:{HERO_BG};border:1px solid {HERO_BORDER};border-radius:14px;">
-        <tr><td style="padding:22px 24px;">
-          <div style="font-size:11px;font-weight:700;color:{HERO_TEXT};text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;font-family:{FONT_STACK};">{eyebrow}</div>
-          <div style="font-size:17px;font-weight:700;color:{TEXT_PRIMARY};line-height:1.4;font-family:{FONT_STACK};">{title}</div>
-          <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>{_price_block_html(top_gem)}</tr></table>
-          <div style="font-size:12px;color:{TEXT_SECONDARY};margin-top:9px;font-family:{FONT_STACK};">{reasons}</div>
-          {_retailer_price_note_html(top_gem)}
-          {_cta_button_html(top_gem['link_url'], label=cta_label)}
-        </td></tr>
-      </table>
-    </td></tr>
-    """
-
-
-def _render_html_digest(by_category, total, timestamp, top_gem):
-    """Card-based HTML digest, table-layout + inline styles throughout since
-    that's what actually renders consistently across Gmail/Outlook/Apple Mail."""
-    category_count = len(by_category)
-    sections = []
-    for category_name, gems in by_category.items():
-        sections.append(f"""
-        <tr><td style="padding:26px 32px 12px 32px;">
-          <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
-            <td style="font-size:16px;font-weight:700;color:{TEXT_PRIMARY};font-family:{FONT_STACK};">{html.escape(category_name)}</td>
-            <td align="right"><span style="display:inline-block;background-color:{PAGE_BG};color:{TEXT_SECONDARY};font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;font-family:{FONT_STACK};">{len(gems)} deal{'s' if len(gems) != 1 else ''}</span></td>
-          </tr></table>
-          <div style="border-bottom:1px solid {BORDER};margin-top:10px;"></div>
-        </td></tr>
-        """)
-        for gem in gems:
-            sections.append(_gem_card_html(gem))
-
-    body = "".join(sections)
-
-    return f"""\
-<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="color-scheme" content="dark">
-<meta name="supported-color-schemes" content="dark">
-<title>Hidden gem deals</title>
-</head>
-<body style="margin:0;padding:0;background-color:{PAGE_BG};">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:{PAGE_BG};padding:24px 0;">
-<tr><td align="center">
-<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background-color:{CARD_BG};border-radius:16px;overflow:hidden;box-shadow:0 4px 20px rgba(20,184,166,0.15);">
-<tr><td style="background-color:{HEADER_BG};padding:30px 32px 24px 32px;border-bottom:3px solid {HEADER_ACCENT};">
-  <div style="color:#ffffff;font-size:21px;font-weight:800;font-family:{FONT_STACK};letter-spacing:-0.01em;">&#9670;&nbsp; Hidden Gem Deals</div>
-  <div style="color:{TEXT_SECONDARY};font-size:13px;margin-top:7px;font-family:{FONT_STACK};">
-    {total} deal{'s' if total != 1 else ''} found across {category_count} categor{'y' if category_count == 1 else 'ies'} &middot; {timestamp}
-  </div>
-</td></tr>
-{_hero_html(top_gem)}
-{body}
-<tr><td style="padding:22px 32px 28px 32px;background-color:{PAGE_BG};border-top:1px solid {BORDER};">
-  <div style="font-size:11px;color:{TEXT_MUTED};line-height:1.6;font-family:{FONT_STACK};">
-    Prices are parsed from hotukdeals listings and may be inaccurate — always confirm on the retailer's page before buying.<br>
-    Sent automatically by deal_finder.py, twice a day.
-  </div>
-</td></tr>
-</table>
-</td></tr>
-</table>
-</body>
-</html>
-"""
-
-
-def send_digest_email(all_gems):
-    """One email covering every new gem found this run, grouped by category,
-    instead of a separate email per deal. Sent as HTML with a plain-text
-    fallback part for clients that don't render HTML."""
-    by_category = {}
-    for gem in all_gems:
-        by_category.setdefault(gem["category"], []).append(gem)
-
-    # Best discount first within each category; undiscounted "cheap outright"
-    # gems (no discount_pct) sort after the discounted ones, highest
-    # community temperature first among those (falls back to page order,
-    # i.e. no reordering, when temperature is unknown for all of them).
-    for gems in by_category.values():
-        # Laptop categories sort by best CPU + storage before any of that.
-        gems.sort(key=lambda g: (-(g["rank"] or 0), g["discount_pct"] is None, -(g["discount_pct"] or 0), -(g["temperature"] or 0)))
-
-    top_gem = max(
-        (g for g in all_gems if g["discount_pct"] is not None),
-        key=lambda g: g["discount_pct"],
-        default=None,
-    )
-    if top_gem is None:
-        # No discounted gem this run — fall back to the hottest one by
-        # community temperature, if any, so the hero card only goes empty
-        # when nothing at all stood out on either signal.
-        top_gem = max(
-            (g for g in all_gems if g["temperature"] is not None),
-            key=lambda g: g["temperature"],
-            default=None,
-        )
-
-    total = len(all_gems)
-    timestamp = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
-    subject = (
-        f"{total} hidden gem{'s' if total != 1 else ''} found across "
-        f"{len(by_category)} categor{'y' if len(by_category) == 1 else 'ies'}"
-    )
-
-    text_body = _render_text_digest(by_category, total, timestamp)
-    html_body = _render_html_digest(by_category, total, timestamp, top_gem)
-    return send_email(subject, text_body, html_body=html_body)
+def send_digest_email(all_gems, health):
+    """One email covering every new gem found this run, grouped by category."""
+    shown = all_gems + [h["closest"] for h in health if h["closest"]]
+    return _send(email_templates.digest(all_gems, health, fetch_photos(shown)))
 
 
 def _health_problems(health):
@@ -990,23 +781,8 @@ def send_status_ping(health):
         print("Skipping status ping — health check email covers this run instead.")
         return
 
-    timestamp = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
-    lines = [f"Ran fine, nothing new to flag — {timestamp}.", ""]
-    total_listings = 0
-    for h in health:
-        if h is None:
-            continue
-        if h["fetch_ok"]:
-            lines.append(f"- {h['name']}: checked {h['listings_found']} listing(s), nothing matched")
-            total_listings += h["listings_found"]
-        else:
-            lines.append(f"- {h['name']}: fetch failed, see the health-check email for detail")
-    lines += [
-        "",
-        f"{total_listings} listing(s) checked across {len(health)} categor{'y' if len(health) == 1 else 'ies'} "
-        f"this run — none were new and cheap/discounted enough to count as a gem.",
-    ]
-    send_email("Deal finder: no new gems this run", "\n".join(lines))
+    closest = [h["closest"] for h in health if h["closest"]]
+    _send(email_templates.nothing_new(health, fetch_photos(closest)))
 
 
 # Below this many gems, a 0% retailer-link resolution rate is equally well
@@ -1031,11 +807,9 @@ def _retailer_link_problem(all_gems):
     if any(g["retailer_resolved"] for g in all_gems):
         return None
     return (
-        f"Retailer-link resolution failed for all {len(all_gems)} gem(s) this "
-        f"run — every link fell back to the hotukdeals thread instead of the "
-        f"retailer page. hotukdeals may have changed the embedded JSON "
-        f"resolve_retailer_link() relies on (merchantName / "
-        f"linkCloakedItemMainButton), or started blocking that request."
+        f"none of the {len(all_gems)} deals could be linked to the shop's own page, so "
+        f"links go to hotukdeals instead. It may have changed the JSON that "
+        f"resolve_retailer_link() reads (merchantName, linkCloakedItemMainButton)."
     )
 
 
@@ -1049,36 +823,16 @@ def check_scanner_health(health, all_gems):
     if not problems and not retailer_problem:
         return
 
-    lines = [
-        "deal_finder.py may not be working correctly — one or more categories "
-        "returned far fewer listings than normal, failed to fetch at all, or "
-        "retailer-link resolution broke.",
-        "",
-    ]
+    lines = []
     for h in problems:
         if not h["fetch_ok"]:
-            lines.append(f"- {h['name']} ({h['source_url']}): fetch failed — {h['detail']}")
+            lines.append((h["name"], f"the page didn't load. {h['detail']}"))
         else:
-            lines.append(
-                f"- {h['name']} ({h['source_url']}): only {h['listings_found']} "
-                f"listing(s) found on the page (normally 10+)"
-            )
+            lines.append((h["name"], f"only {h['listings_found']} deals on the page, normally 10 or more."))
     if retailer_problem:
-        lines.append(f"- {retailer_problem}")
-    lines += [
-        "",
-        "Likely causes: hotukdeals changed its page layout so the scraper's "
-        "selectors no longer match, or the request got rate-limited/blocked "
-        "(e.g. by GitHub Actions' IP range).",
-        "",
-        "If you're not sure how to fix this yourself, paste this email along "
-        "with deal_finder.py to an AI coding assistant and ask it to investigate.",
-    ]
-    warning_names = [h["name"] for h in problems]
-    if retailer_problem:
-        warning_names.append("retailer-link resolution")
-    print(f"::warning::Scanner health check failed for: {', '.join(warning_names)}")
-    send_email("Deal finder health check failed", "\n".join(lines))
+        lines.append(("Shop links", retailer_problem))
+    print(f"::warning::Scanner health check failed for: {', '.join(name for name, _ in lines)}")
+    _send(email_templates.problem(lines))
 
 
 def main():
@@ -1095,7 +849,7 @@ def main():
 
     # Only remember deals once the email about them has gone out. Saving first
     # meant a failed send lost those deals for good.
-    if all_gems and not send_digest_email(all_gems):
+    if all_gems and not send_digest_email(all_gems, health):
         print("::error::Digest not sent, so these deals will be retried next run.")
         return 1
     save_json(STATE_FILE, state)
