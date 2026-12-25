@@ -541,8 +541,8 @@ def _card(thread_id=1, **overrides):
     return f'<div data-vue3="{html.escape(data)}"></div>'
 
 
-def _scan(page, category):
-    gems, state = [], {}
+def _scan(page, category, state=None):
+    gems, state = [], {} if state is None else state
     with mock.patch.object(df.requests, "get", return_value=mock.Mock(text=page)), \
             mock.patch.object(df, "resolve_retailer_link", return_value=(None, None)), \
             redirect_stdout(io.StringIO()):
@@ -569,7 +569,7 @@ class EmbeddedThreadTests(unittest.TestCase):
         gems, state, health = _scan(_card(1, isExpired=True), _live_category("Laptop for Dad"))
         self.assertEqual(gems, [])
         self.assertEqual(health["listings_found"], 1)
-        self.assertEqual(state["Laptop for Dad"]["seen_urls"], [])
+        self.assertEqual(state["Laptop for Dad"]["sent_urls"], [])
 
     def test_category_is_capped_to_hottest(self):
         page = "".join(_card(i, temperature=i) for i in range(1, 11))
@@ -619,6 +619,69 @@ class ClosestOverBudgetTests(unittest.TestCase):
         self.assertIsNone(self._closest(
             _card(1, title="ThinkPad 16GB 512GB i5-1245U", price=350),
             _card(2, title="IdeaPad 16GB 256GB Snapdragon X", price=419.98)))
+
+
+class PinnedSearchMemoryTests(unittest.TestCase):
+    LAPTOP = "ThinkPad 16GB 512GB i5-1245U"
+
+    def test_price_drop_into_budget_is_found(self):
+        category = _live_category("Laptop for Dad")
+        gems, state, _ = _scan(_card(1, title=self.LAPTOP, price=419.98), category)
+        self.assertEqual(gems, [])
+        gems, _, _ = _scan(_card(1, title=self.LAPTOP, price=399), category, state)
+        self.assertEqual([g["price"] for g in gems], [399])
+
+    def test_over_budget_deal_seen_before_this_change_is_found_too(self):
+        # What the state file really held: the £419.98 IdeaPad, already "seen".
+        state = {"Laptop for Dad": {"seen_urls": ["https://www.hotukdeals.com/deals/deal-1-1"]}}
+        gems, state, _ = _scan(_card(1, title=self.LAPTOP, price=399), _live_category("Laptop for Dad"), state)
+        self.assertEqual(len(gems), 1)
+        self.assertNotIn("seen_urls", state["Laptop for Dad"])
+
+    def test_match_is_sent_once_then_reported_as_still_there_until_it_ends(self):
+        category = _live_category("Laptop for Dad")
+        _, state, _ = _scan(_card(1, title=self.LAPTOP), category)
+        gems, state, health = _scan(_card(1, title=self.LAPTOP), category, state)
+        self.assertEqual(gems, [])
+        self.assertEqual(health["still_live"]["price"], 350)
+        _, _, health = _scan(_card(1, title=self.LAPTOP, isExpired=True), category, state)
+        self.assertIsNone(health["still_live"])
+
+    def test_other_categories_still_remember_everything_they_look_at(self):
+        category = {"name": "X", "source_url": "u", "max_price": 10, "currency": "£"}
+        _, state, _ = _scan(_card(1, price=50), category)
+        self.assertEqual(state["X"]["seen_urls"], ["https://www.hotukdeals.com/deals/deal-1-1"])
+
+
+class PickItemTests(unittest.TestCase):
+    """Posts listing several products. All real titles."""
+    KEYWORDS = ["iphone 13 mini", "iphone 12 mini", "iphone se"]
+
+    def _pick(self, title, price):
+        item = df.pick_item({"title": title, "price": price, "photo": "of the main product"}, self.KEYWORDS)
+        return item["title"], item["price"], bool(item.get("one_of_several"))
+
+    def test_takes_the_part_and_price_that_match(self):
+        self.assertEqual(self._pick("Samsung Galaxy Z Fold6 AI Smartphone, Unlocked Android Smartphone, 256GB (Used Good) "
+                                    "/ iPhone SE 5G £79 (No need to top up)", 479),
+                         ("iPhone SE 5G (No need to top up)", 79, True))
+        self.assertEqual(self._pick("Apple iPhone 13 128GB 5G (Used Good) | iPhone 12 Mini 64GB £109 / 128GB £119 | "
+                                    "iPhone 16 Pro £509", 179), ("iPhone 12 Mini 64GB", 109, True))
+
+    def test_leaves_other_posts_alone(self):
+        for title in ("Apple iPhone 13 Mini 128GB Used Good Smartphone / iPhone 13 £189 No Need For Top Up",
+                      "Apple iPhone 15 128GB / 256GB £349", "iPhone 15 £299 / iPhone 13 mini from giffgaff"):
+            self.assertEqual(self._pick(title, 149), (title, 149, False))
+
+    def test_the_iphone_se_that_was_missed(self):
+        title = "Samsung Galaxy Z Fold6, 256GB (Used Good) / iPhone SE 5G £79 (No need to top up)"
+        with mock.patch.object(df, "resolve_retailer_link") as resolve:
+            page = _card(1, title=title, price=479, merchant={"merchantName": "giffgaff"})
+            gems, state = [], {}
+            with mock.patch.object(df.requests, "get", return_value=mock.Mock(text=page)), redirect_stdout(io.StringIO()):
+                df.process_category(_live_category("Small iPhone for Dad"), state, gems, {"remaining": 5})
+        resolve.assert_not_called()  # the post's shop link is for the Samsung
+        self.assertEqual([(g["price"], g["retailer_name"], g["retailer_resolved"]) for g in gems], [(79, "giffgaff", False)])
 
 
 class DealDataForEmailTests(unittest.TestCase):
@@ -672,48 +735,82 @@ class LaptopSpecTests(unittest.TestCase):
         self.assertGreater(score("Core i5-1245U"), score("Core i5 8350U"))
 
 
-class ScheduleTests(unittest.TestCase):
-    """One email every 2 days, however late GitHub starts its daily run."""
+class DigestScheduleTests(unittest.TestCase):
+    """The full email every 2 days, however late GitHub starts its runs."""
 
-    def _days_emailed(self, starts):
-        """Feed in the hour each day's run started (None: GitHub missed it)."""
+    def _days_sent(self, starts):
+        """`starts` is the hour each day's morning run began (None: missed).
+        An in-between run also happens at 8pm every day."""
         state, sent = {}, []
         for day, hour in enumerate(starts):
-            if hour is None:
-                continue
-            now = datetime(2027, 1, 1, tzinfo=timezone.utc) + timedelta(days=day, hours=hour)
-            if df.email_due(state, now):
-                sent.append(day)
-                state["TVs"] = {"last_checked": now.isoformat()}
+            for hour, morning in ((hour, True), (20, False)):
+                if hour is None:
+                    continue
+                now = datetime(2027, 1, 1, tzinfo=timezone.utc) + timedelta(days=day, hours=hour)
+                if df.digest_due(state, morning, now):
+                    sent.append((day, "morning" if morning else "evening"))
+                    state["_digest"] = {"last_sent": now.isoformat()}
         return sent
 
-    def test_every_other_day_when_on_time(self):
-        self.assertEqual(self._days_emailed([6] * 7), [0, 2, 4, 6])
+    def test_every_other_morning(self):
+        self.assertEqual(self._days_sent([6] * 7), [(d, "morning") for d in (0, 2, 4, 6)])
 
     def test_late_starts_do_not_shift_it(self):
-        self.assertEqual(self._days_emailed([6, 14, 7, 6, 15, 9, 6]), [0, 2, 4, 6])
+        self.assertEqual(self._days_sent([6, 14, 7, 6, 15, 9, 6]), [(d, "morning") for d in (0, 2, 4, 6)])
 
-    def test_missed_run_is_caught_up_the_next_day(self):
-        self.assertEqual(self._days_emailed([6, 6, None, 6, 6, 6]), [0, 3, 5])
+    def test_missed_morning_is_made_up_the_same_day(self):
+        # Then back to mornings, two and a bit days later rather than one and a bit.
+        self.assertEqual(self._days_sent([6, 6, None, 6, 6, 6]), [(0, "morning"), (2, "evening"), (5, "morning")])
 
-    def _scan_count(self, event):
-        recent = {"TVs": {"last_checked": datetime.now(timezone.utc).isoformat()}}
-        health = {"name": "TVs", "fetch_ok": True, "listings_found": 9}
-        with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}), \
-                mock.patch.object(df, "load_json", side_effect=[[{"name": "TVs"}], recent]), \
-                mock.patch.object(df, "process_category", return_value=health) as scan, \
-                mock.patch.object(df, "send_status_ping"), mock.patch.object(df, "save_json"), \
-                redirect_stdout(io.StringIO()) as log:
-            self.assertIsNone(df.main())
-        return scan.call_count, log.getvalue()
+    def test_state_from_before_digests_were_recorded(self):
+        state = {"TVs": {"last_checked": "2026-12-24T22:55:06+00:00"}, "Gaming": {"last_checked": "2026-12-25T01:00:03+00:00"}}
+        self.assertEqual(df.last_digest(state).isoformat(), "2026-12-25T01:00:03+00:00")
 
-    def test_scheduled_run_that_is_not_due_does_nothing_and_says_so(self):
-        scans, log = self._scan_count("schedule")
-        self.assertEqual(scans, 0)
-        self.assertIn("No email due yet", log)
 
-    def test_run_started_by_hand_always_goes_ahead(self):
-        self.assertEqual(self._scan_count("workflow_dispatch")[0], 1)
+class AlertRunTests(unittest.TestCase):
+    """The runs between digests: pinned searches only, and quiet without a match."""
+    CATEGORIES = [{"name": "Laptop for Dad", "pinned": True}, {"name": "TVs"}]
+
+    def _run(self, matches=0, sent=True, event="schedule", hours_ago=5):
+        digest_at = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+        state = {"TVs": {"last_checked": digest_at}}
+
+        def scan(category, state, gems, budget):
+            state.setdefault(category["name"], {})["last_checked"] = datetime.now(timezone.utc).isoformat()
+            gems.extend([{"category": category["name"]}] * (matches if category.get("pinned") else 0))
+            return {"name": category["name"], "fetch_ok": True, "listings_found": 9}
+
+        with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": event, "MORNING_RUN": ""}), \
+                mock.patch.object(df, "load_json", side_effect=[self.CATEGORIES, state]), \
+                mock.patch.object(df, "process_category", side_effect=scan) as scans, \
+                mock.patch.object(df, "send_alert_email", return_value=sent) as alert, \
+                mock.patch.object(df, "send_digest_email", return_value=sent) as digest, \
+                mock.patch.object(df, "send_status_ping") as ping, mock.patch.object(df, "save_json") as save, \
+                redirect_stdout(io.StringIO()):
+            result = df.main()
+        self.assertEqual(state.get("_digest", {}).get("last_sent") == digest_at, event == "schedule" and hours_ago < 60)
+        return {"exit": result, "scanned": [c.args[0]["name"] for c in scans.call_args_list], "alerts": alert.call_count,
+                "digests": digest.call_count, "pings": ping.call_count, "saved": save.called}
+
+    def test_no_match_means_no_email(self):
+        self.assertEqual(self._run(), {"exit": None, "scanned": ["Laptop for Dad"], "alerts": 0, "digests": 0,
+                                       "pings": 0, "saved": True})
+
+    def test_match_sends_one_alert(self):
+        run = self._run(matches=2)
+        self.assertEqual((run["alerts"], run["digests"], run["saved"]), (1, 0, True))
+
+    def test_failed_alert_is_retried_next_time(self):
+        run = self._run(matches=1, sent=False)
+        self.assertEqual((run["exit"], run["saved"]), (1, False))
+
+    def test_overdue_digest_is_sent_by_any_run(self):
+        run = self._run(hours_ago=61)
+        self.assertEqual((run["scanned"], run["pings"]), (["Laptop for Dad", "TVs"], 1))
+
+    def test_run_started_by_hand_always_sends_the_full_email(self):
+        run = self._run(event="workflow_dispatch")
+        self.assertEqual((run["scanned"], run["pings"], run["alerts"]), (["Laptop for Dad", "TVs"], 1, 0))
 
 
 class DigestFailureTests(unittest.TestCase):
