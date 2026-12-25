@@ -446,9 +446,9 @@ class RetailerPriceBudgetTests(unittest.TestCase):
         self.assertEqual(len(all_gems), 3, "all 3 gems should still be found and flagged")
         self.assertEqual(mock_get_price.call_count, 1, "only the budgeted gem should trigger a price check")
         self.assertEqual(budget["remaining"], 0)
-        self.assertIsNotNone(all_gems[0]["retailer_price_note"])
-        self.assertIsNone(all_gems[1]["retailer_price_note"])
-        self.assertIsNone(all_gems[2]["retailer_price_note"])
+        self.assertIsNotNone(all_gems[0]["shop_price"])
+        self.assertIsNone(all_gems[1]["shop_price"])
+        self.assertIsNone(all_gems[2]["shop_price"])
 
     def test_zero_budget_skips_every_price_check(self):
         state, all_gems = {}, []
@@ -584,7 +584,63 @@ class DadCategoryTests(unittest.TestCase):
                 + _card(3, title="iPhone 13 Mini Silicone", price=9)
                 + _card(4, title="iPhone 13 Mini 256GB", price=340))
         gems, _, _ = _scan(page, _live_category("Small iPhone for Dad"))
-        self.assertEqual([g["price_str"] for g in gems], ["£210.00"])
+        self.assertEqual([g["price"] for g in gems], [210])
+
+
+class ClosestOverBudgetTests(unittest.TestCase):
+    """The near miss shown when a pinned search finds nothing in budget."""
+
+    def _closest(self, *cards):
+        _, _, health = _scan("".join(cards), _live_category("Laptop for Dad"))
+        return health["closest"]
+
+    def test_cheapest_near_miss_that_meets_the_spec(self):
+        closest = self._closest(
+            _card(1, title="ThinkPad 16GB 512GB i5-1245U", price=460),
+            _card(2, title="IdeaPad 16GB 256GB Snapdragon X", price=419.98),
+            _card(3, title="Vivobook 8GB 512GB i5-1335U", price=405),
+            _card(4, title="Zenbook 16GB 1TB Ultra 5", price=410, isExpired=True),
+        )
+        self.assertEqual(closest["price"], 419.98)
+
+    def test_far_over_budget_is_not_close(self):
+        self.assertIsNone(self._closest(_card(1, title="MacBook 16GB 512GB M5", price=999)))
+
+    def test_not_shown_alongside_a_real_match(self):
+        self.assertIsNone(self._closest(
+            _card(1, title="ThinkPad 16GB 512GB i5-1245U", price=350),
+            _card(2, title="IdeaPad 16GB 256GB Snapdragon X", price=419.98)))
+
+
+class DealDataForEmailTests(unittest.TestCase):
+    def _deal(self, **overrides):
+        return df.extract_threads(BeautifulSoup(_card(7, **overrides), "html.parser"))[0]
+
+    def test_photo_code_shop_and_date(self):
+        deal = self._deal(merchant={"merchantName": "Argos"}, publishedAt=1796511404, voucherCode="SAVE10",
+                          mainImage={"path": "threads/raw/ab", "name": "7_1", "width": 512, "height": 256})
+        self.assertEqual((deal["merchant"], deal["posted_at"], deal["voucher_code"]), ("Argos", 1796511404, "SAVE10"))
+        self.assertEqual(deal["photo"]["url"],
+                         "https://images.hotukdeals.com/threads/raw/ab/7_1/re/200x200/qt/75/7_1.jpg")
+
+    def test_hidden_code_is_mentioned_but_not_revealed(self):
+        deal = self._deal(voucherCode="SECRET", isVoucherCodeHidden=True)
+        self.assertEqual((deal["voucher_code"], deal["needs_code"]), (None, True))
+
+    def test_missing_extras_are_fine(self):
+        deal = self._deal(merchant=None, mainImage=None)
+        self.assertEqual((deal["merchant"], deal["photo"], deal["needs_code"]), (None, None, False))
+
+
+class FetchPhotosTests(unittest.TestCase):
+    def test_failures_and_non_photos_are_skipped(self):
+        def get(url, **kwargs):
+            if url == "broken":
+                raise df.requests.ConnectionError("no")
+            return mock.Mock(content={"ok": b"\xff\xd8jpeg", "html": b"<html>", "huge": b"\xff\xd8" * 40_000}[url])
+        gems = [{"photo": {"url": u}} for u in ("ok", "broken", "html", "huge")] + [{"photo": None}]
+        with mock.patch.object(df.requests, "get", side_effect=get), redirect_stdout(io.StringIO()):
+            self.assertEqual(df.fetch_photos(gems), {"ok": b"\xff\xd8jpeg"})
 
 
 class LaptopSpecTests(unittest.TestCase):

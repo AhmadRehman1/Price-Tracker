@@ -1,6 +1,6 @@
 # Hidden-Gem Deal Finder
 
-`deal_finder.py` scans hotukdeals listings pages (e.g. the laptop or iPad
+`deal_finder.py` scans hotukdeals listings pages (e.g. the laptop or gaming
 category) and flags anything that's cheap outright *or* steeply
 discounted, even if you've never seen that exact listing before. Good
 for "find me something good" browsing rather than tracking one specific
@@ -48,10 +48,14 @@ Dad's two categories come first in `watch_categories.json`:
 - **Small iPhone for Dad**: iPhone 13 mini, 12 mini or SE, £300 at most.
   There is no iPhone 14 mini; the 13 mini was the last one.
 
+The iPad categories (`iPad (base)`, `iPad Air` and `Promotions`, which only
+read the iPad page) were removed in December 2026 once an iPad was bought.
+Notes about them below are history.
+
 Settings they use, available to any category: `extra_source_urls`,
 `min_price` (filters out accessories), `strict_budget` (nothing over
-`max_price`, however discounted or popular), `laptop_specs`, `min_ram_gb`
-and `max_gems`.
+`max_price`, however discounted or popular), `laptop_specs`, `min_ram_gb`,
+`max_gems` and `pinned` (always shown first in the email).
 
 ## Public or private repo?
 
@@ -128,13 +132,34 @@ to scan, each pointing at a hotukdeals page (e.g. a `/tag/laptop` or
    Remembers each URL it's already flagged, so the same listing won't
    appear in a future digest.
 
-The digest is sent as a styled HTML email (deal "cards" with title,
-retailer name, price, was-price/discount badge, heat badge when known,
-and a "View at <retailer>" button, grouped and sorted best-discount-first
-— highest community temperature as the tiebreak — within each category)
-with a plain-text fallback part for clients that don't render HTML. Built
-in `_render_html_digest`/`_render_text_digest`; `notify.py` just sends
-whatever subject/body/html_body it's given.
+### The emails
+
+`email_templates.py` builds every email and `notify.py` sends it. The look is
+a supermarket reduced sticker: black prices on yellow labels.
+
+From top to bottom, the digest has:
+
+1. **Pinned searches** (any category with `"pinned": true`, currently Dad's
+   two). These always appear, even with no match. If nothing fits, the
+   cheapest deal up to 25% over budget is shown with a grey price label.
+2. **Hottest deals**: the three with the most votes, once there are 8 or more
+   deals to choose from. One per category, and only deals with a price.
+3. **Everything else by category**, with a photo, price, shop, voucher code,
+   votes and how old the post is.
+
+The title and photo open the shop. The votes ("1,240° on hotukdeals") open the
+hotukdeals post, which has the comments.
+
+Things to keep if you change the design, because each one has gone wrong or
+easily could:
+
+- **Stay under about 102KB of HTML.** Gmail hides the rest. The previous
+  design reached 133KB, so its last categories never showed. `_fit()` trims
+  each category evenly if needed, and the header then says "best 48 shown".
+- **Load nothing from the internet.** An earlier design loaded a web font and
+  went to spam. Photos are attached to the email instead of linked.
+- **Use tables and inline styles.** Many mail apps ignore anything newer. Dark
+  mode is the exception: it's in a `<style>` block and is optional.
 
 ### Community-hot deals
 
@@ -183,19 +208,16 @@ adjust that constant, or set `min_temperature` per category instead.
 
 ### Three kinds of email, so silence never has to be interpreted
 
-Every run sends exactly one of these, never more than one:
+Every run sends at least one of these:
 
-1. **Digest** — the styled HTML one above, whenever there's at least one
-   new gem.
-2. **`Deal finder: no new gems this run`** — a short plain-text status
-   ping, sent instead of the digest when nothing new qualified. Lists
-   each category and how many listings it checked. This exists because
-   a genuinely quiet run and a silently broken scraper used to look
-   identical from the inbox: no email either way. Now "ran fine, found
-   nothing" is visible too, not just assumed.
-3. **`Deal finder health check failed`** — sent instead of #2 when
-   something's actually wrong (see below), so you're not told "ran
-   fine" on a run that didn't.
+1. **The digest**, when there's at least one new deal. The subject names the
+   best one, and a match for a pinned search always comes first.
+2. **`Deal finder: nothing new this time`**, when nothing new qualified. It
+   still shows the pinned searches and says how many deals were checked, so a
+   quiet run and a broken one never look the same.
+3. **`Deal finder problem: ...`**, when something's wrong (see below). It names
+   what failed and links to the run's log. It replaces the second email, and
+   comes as well as the digest if some categories still worked.
 
 ### Health checks — catching a break that doesn't crash
 
@@ -211,7 +233,7 @@ for it.
 succeed, and how many raw listing links did it find *before* any
 keyword/price filtering (all five categories normally return 10–30).
 `check_scanner_health()` compares that against `LISTING_COUNT_FLOOR`
-(3) and fires the `health check failed` email — with the raw
+(3) and fires the `Deal finder problem` email — with the raw
 diagnostic (URL, HTTP error or listing count) so it can be pasted
 straight to an AI assistant — if a category's fetch failed outright, or
 it succeeded but returned suspiciously few listings.
@@ -453,7 +475,7 @@ just degrade every link back to the hotukdeals thread forever without
 ever tripping an alert. `check_scanner_health()` now also fires if
 *every* gem in a run failed to resolve a retailer link (with at least
 3 gems, to rule out one-off per-listing misses rather than a real
-break), folded into the same `Deal finder health check failed` email
+break), folded into the same `Deal finder problem` email
 rather than a new one.
 
 On its own, this only changes the link destination — prices are still
@@ -519,15 +541,12 @@ Graph, or matching class names in practice, and whether Playwright
 alone gets past their blocking at all — that part is genuinely unknown
 until the first live gem with a resolved retailer link comes through.
 
-**What you actually see**: for a gem where the check succeeded, the
-email gets an extra line — "retailer price confirmed: £X" (within 3%,
-absorbing rounding/VAT-display noise), "retailer's live price is
-higher than shown: £X" (amber — the one worth double-checking before
-buying, since it means hotukdeals' price may be stale), or "retailer's
-live price is even lower: £X" (better than advertised). No note at all
-means the check couldn't get a price — never treated as a discrepancy,
-just silently unverified, same "under-alert rather than mislead"
-philosophy as the rest of this project.
+**What you actually see**: for a gem where the check succeeded, the email
+gets an extra line. "Price confirmed on the shop's page" means within 3%.
+"Now £79 on the shop's page" gives the shop's price when it differs, in red
+if it's higher. "£184 before the code" means the deal needs a voucher code,
+so a higher price on the shop's page is expected. No line at all means the
+check couldn't get a price. That's never treated as a mismatch.
 
 **Failure isolation**: this only ever runs for gems that already
 qualified via the existing price/discount/temperature rules — not bulk

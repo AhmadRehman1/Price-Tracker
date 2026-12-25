@@ -170,31 +170,6 @@ class FullPipelinePriorityTests(unittest.TestCase):
         self.assertIsNone(rp.extract_retailer_price("<html><body>no price data</body></html>"))
 
 
-class CompareToRetailerPriceTests(unittest.TestCase):
-    def test_matching_price_confirmed(self):
-        note = rp.compare_to_retailer_price(379.99, 379.99)
-        self.assertIn("confirmed", note)
-
-    def test_within_tolerance_still_confirmed(self):
-        # 2% difference should be absorbed as rounding/VAT-display noise.
-        note = rp.compare_to_retailer_price(100.00, 101.50)
-        self.assertIn("confirmed", note)
-
-    def test_retailer_price_higher_flagged(self):
-        note = rp.compare_to_retailer_price(379.99, 429.99)
-        self.assertIn("higher", note)
-        self.assertIn("429.99", note)
-
-    def test_retailer_price_lower_noted_positively(self):
-        note = rp.compare_to_retailer_price(379.99, 349.99)
-        self.assertIn("lower", note)
-
-    def test_missing_either_price_returns_none(self):
-        self.assertIsNone(rp.compare_to_retailer_price(None, 379.99))
-        self.assertIsNone(rp.compare_to_retailer_price(379.99, None))
-        self.assertIsNone(rp.compare_to_retailer_price(None, None))
-
-
 class ScraperApiFallbackTests(unittest.TestCase):
     """fetch_retailer_page_html_via_scraperapi must be a true no-op (no
     network call attempted at all) when SCRAPER_API_KEY isn't configured -
