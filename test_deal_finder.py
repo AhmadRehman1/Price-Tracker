@@ -18,6 +18,7 @@ import json
 import os
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from bs4 import BeautifulSoup
@@ -361,6 +362,14 @@ class ResolveRetailerLinkStatusTests(unittest.TestCase):
             self.assertEqual(df.resolve_retailer_link("https://www.hotukdeals.com/deals/x"),
                              ("https://www.currys.co.uk/product/1", "Currys"))
 
+    def test_shop_too_slow_to_answer_is_still_linked(self):
+        deal_page = mock.Mock(text='"merchantName":"John Lewis","linkCloakedItemMainButton":"https:\\/\\/hotukdeals.com\\/visit\\/1"')
+        for slow_url, expected in [("https://www.johnlewis.com/mixer", "https://www.johnlewis.com/mixer"),
+                                   ("https://www.hotukdeals.com/visit/1", None)]:
+            timeout = df.requests.ReadTimeout("slow", request=mock.Mock(url=slow_url))
+            with mock.patch.object(df.requests, "get", side_effect=[deal_page, timeout]), redirect_stdout(io.StringIO()):
+                self.assertEqual(df.resolve_retailer_link("https://www.hotukdeals.com/deals/x"), (expected, "John Lewis"))
+
     def test_2xx_final_page_is_accepted(self):
         deal_page = mock.Mock(text='"merchantName":"Currys","linkCloakedItemMainButton":"https:\\/\\/hotukdeals.com\\/visit\\/1"')
         deal_page.raise_for_status = mock.Mock()
@@ -621,7 +630,7 @@ class DealDataForEmailTests(unittest.TestCase):
                           mainImage={"path": "threads/raw/ab", "name": "7_1", "width": 512, "height": 256})
         self.assertEqual((deal["merchant"], deal["posted_at"], deal["voucher_code"]), ("Argos", 1796511404, "SAVE10"))
         self.assertEqual(deal["photo"]["url"],
-                         "https://images.hotukdeals.com/threads/raw/ab/7_1/re/200x200/qt/75/7_1.jpg")
+                         "https://images.hotukdeals.com/threads/raw/ab/7_1/re/768x768/qt/60/7_1.jpg")
 
     def test_hidden_code_is_mentioned_but_not_revealed(self):
         deal = self._deal(voucherCode="SECRET", isVoucherCodeHidden=True)
@@ -637,7 +646,7 @@ class FetchPhotosTests(unittest.TestCase):
         def get(url, **kwargs):
             if url == "broken":
                 raise df.requests.ConnectionError("no")
-            return mock.Mock(content={"ok": b"\xff\xd8jpeg", "html": b"<html>", "huge": b"\xff\xd8" * 40_000}[url])
+            return mock.Mock(content={"ok": b"\xff\xd8jpeg", "html": b"<html>", "huge": b"\xff\xd8" * 300_000}[url])
         gems = [{"photo": {"url": u}} for u in ("ok", "broken", "html", "huge")] + [{"photo": None}]
         with mock.patch.object(df.requests, "get", side_effect=get), redirect_stdout(io.StringIO()):
             self.assertEqual(df.fetch_photos(gems), {"ok": b"\xff\xd8jpeg"})
@@ -661,6 +670,50 @@ class LaptopSpecTests(unittest.TestCase):
         score = lambda t: df.parse_laptop_specs(t)["cpu_score"]
         self.assertGreater(score("Ryzen 7 PRO 6850U"), score("Ryzen 5 5500U"))
         self.assertGreater(score("Core i5-1245U"), score("Core i5 8350U"))
+
+
+class ScheduleTests(unittest.TestCase):
+    """One email every 2 days, however late GitHub starts its daily run."""
+
+    def _days_emailed(self, starts):
+        """Feed in the hour each day's run started (None: GitHub missed it)."""
+        state, sent = {}, []
+        for day, hour in enumerate(starts):
+            if hour is None:
+                continue
+            now = datetime(2027, 1, 1, tzinfo=timezone.utc) + timedelta(days=day, hours=hour)
+            if df.email_due(state, now):
+                sent.append(day)
+                state["TVs"] = {"last_checked": now.isoformat()}
+        return sent
+
+    def test_every_other_day_when_on_time(self):
+        self.assertEqual(self._days_emailed([6] * 7), [0, 2, 4, 6])
+
+    def test_late_starts_do_not_shift_it(self):
+        self.assertEqual(self._days_emailed([6, 14, 7, 6, 15, 9, 6]), [0, 2, 4, 6])
+
+    def test_missed_run_is_caught_up_the_next_day(self):
+        self.assertEqual(self._days_emailed([6, 6, None, 6, 6, 6]), [0, 3, 5])
+
+    def _scan_count(self, event):
+        recent = {"TVs": {"last_checked": datetime.now(timezone.utc).isoformat()}}
+        health = {"name": "TVs", "fetch_ok": True, "listings_found": 9}
+        with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}), \
+                mock.patch.object(df, "load_json", side_effect=[[{"name": "TVs"}], recent]), \
+                mock.patch.object(df, "process_category", return_value=health) as scan, \
+                mock.patch.object(df, "send_status_ping"), mock.patch.object(df, "save_json"), \
+                redirect_stdout(io.StringIO()) as log:
+            self.assertIsNone(df.main())
+        return scan.call_count, log.getvalue()
+
+    def test_scheduled_run_that_is_not_due_does_nothing_and_says_so(self):
+        scans, log = self._scan_count("schedule")
+        self.assertEqual(scans, 0)
+        self.assertIn("No email due yet", log)
+
+    def test_run_started_by_hand_always_goes_ahead(self):
+        self.assertEqual(self._scan_count("workflow_dispatch")[0], 1)
 
 
 class DigestFailureTests(unittest.TestCase):
