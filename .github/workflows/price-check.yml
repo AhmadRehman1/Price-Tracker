@@ -2,12 +2,12 @@ name: Price Check
 
 on:
   schedule:
-    # Twice a day, 6:17 and 18:17 UTC (an hour later on the clock in summer).
-    # GitHub often starts scheduled runs hours late. An earlier version only
-    # did real work if the UK clock read exactly 6am/6pm, so from late August
-    # 2026 nearly every run skipped itself while still showing green. Every
-    # run now does the scan, however late it starts. Don't re-add a time gate.
-    - cron: "17 6,18 * * *"
+    # Wakes up every morning, but only sends an email every 2 days: see
+    # email_due() in deal_finder.py, and EMAIL_EVERY_DAYS to change it.
+    # GitHub often starts scheduled runs hours late. Never check the time of
+    # day here: an earlier version only worked at exactly 6am/6pm, so from
+    # late August 2026 nearly every run skipped itself while showing green.
+    - cron: "17 6 * * *"
   workflow_dispatch:   # lets you trigger a run manually from the Actions tab
     inputs:
       debug_temperature:

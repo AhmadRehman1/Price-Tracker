@@ -7,12 +7,16 @@ The look is a UK supermarket reduced sticker: black on yellow, used only for
 the header and for prices that meet the search. A price that doesn't (the
 "closest" deal in a pinned search) gets a grey label instead.
 
+Each digest has one star: the best match for a pinned search, or else the
+hottest deal. It gets a big photo with its price stuck on. Everything after it
+gets smaller, so the eye always has somewhere to start.
+
 Mail apps aren't browsers, so this file sticks to a few rules:
 - Tables and inline styles only. The <style> block adds dark mode and stops
   iOS turning dates into blue links; the email still works where it's stripped.
 - Nothing loads from the internet. Photos travel inside the message as cid:
   images. An earlier design loaded a web font and was marked as spam.
-- Gmail hides everything past about 102KB of HTML. The previous design reached
+- Gmail hides everything past about 102KB of HTML. An earlier design reached
   133KB, so its last categories were never seen. _fit() keeps this one under.
 """
 
@@ -23,13 +27,17 @@ from datetime import datetime, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import deal_photos
+
+# How often to send an email, in whole days. deal_finder.email_due() uses it too,
+# so changing it here is all it takes.
+EMAIL_EVERY_DAYS = 2
+
 # Leaves room for the few percent that encoding the message adds.
 MAX_HTML_BYTES = 92_000
 
-# How many of the hottest deals lead the email, and how many deals there must
-# be before picking some out is worth it.
-TOP_PICKS = 3
-MIN_DEALS_FOR_TOP_PICKS = 8
+# How many other deals there must be before two runners-up are picked out.
+MIN_DEALS_FOR_RUNNERS_UP = 6
 
 FONT = "-apple-system,'Segoe UI',Roboto,Arial,sans-serif"
 # Heavy condensed type, as on a shelf label: built into iPhones and Macs, then
@@ -56,11 +64,14 @@ HEAD_CSS = """<!--[if mso]><style>*{font-family:Arial,sans-serif!important}</sty
 .label{font-family:LABEL_FONT!important}
 a[x-apple-data-detectors]{color:inherit!important;text-decoration:none!important;font:inherit!important}
 @media (min-width:640px){.outer{padding:24px 0!important}}
+@media (max-width:350px){h1{font-size:30px!important}}
 </style>
 <style>
 @media (prefers-color-scheme:dark){
 .page{background:#0C0D10!important}
-.card{background:#17191D!important}
+.card,.head{background:#17191D!important}
+.headink{color:#FFE11B!important}
+.button{background:#FFE11B!important;color:#14161A!important}
 .panel{background:#22252B!important}
 .ink{color:#F2F3F5!important}
 .soft{color:#A9B0BB!important}
@@ -150,15 +161,39 @@ def _subject_line(deal, others):
     return f"{name}{price}" + (f", plus {_plural(others, 'more deal')}" if others else "")
 
 
-def _search_status(search, found):
-    """One plain sentence on how a pinned search went."""
-    if not search["fetch_ok"]:
-        return "Couldn't check this one. The page didn't load."
-    limit = f"at {money(search['currency'], search['max_price'])} or less"
+def _search_rule(search):
+    rule = f"Up to {money(search['currency'], search['max_price'])}"
     if search["min_ram_gb"]:
-        limit += f" with {search['min_ram_gb']}GB RAM or more"
-    checked = f"{_plural(search['listings_found'], 'deal')} checked."
-    return f"{found} new {limit}. {checked}" if found else f"Nothing new {limit}. {checked}"
+        rule += f", {search['min_ram_gb']}GB RAM or more"
+    return rule
+
+
+def _search_result(search, found):
+    if not search["fetch_ok"]:
+        return "Not checked"
+    return f"{found} found" if found else "Not yet"
+
+
+def _search_details(search):
+    if not search["fetch_ok"]:
+        return "The page didn't load this time."
+    return f"{_search_rule(search)}. {search['listings_found']:,} checked."
+
+
+def ends(deal, now):
+    """When a deal finishes, and whether that's before the next email is due:
+    (text, bool). ("", False) if there's no end date."""
+    if not deal["ends_at"]:
+        return "", False
+    last_day = datetime.fromtimestamp(deal["ends_at"], now.tzinfo).date()
+    days = (last_day - now.date()).days
+    if days < 0:
+        return "", False
+    if days < 2:
+        return ("Ends today", "Ends tomorrow")[days], True
+    if days < 14:
+        return f"Ends in {days} days", days <= EMAIL_EVERY_DAYS
+    return f"Ends {last_day.day} {last_day:%B}", False
 
 
 def shop_price_note(deal):
@@ -180,6 +215,26 @@ def _saving(deal):
     if not deal["discount_pct"]:
         return ""
     return f"Was {money(deal['currency'], deal['original_price'])}, {deal['discount_pct']}% off"
+
+
+def _delivery(deal):
+    return f"Plus {money(deal['currency'], deal['delivery'])} delivery" if deal["delivery"] else ""
+
+
+def _sticker_note(deal, now, search=None):
+    """The one thing most worth knowing about the star's price, in a word or
+    two for its sticker."""
+    ending, soon = ends(deal, now)
+    if soon:
+        return ending
+    if search:
+        spare = int(search["max_price"] - deal["price"])
+        return f"{money(deal['currency'], spare)} under budget" if spare else "On budget"
+    if deal["needs_code"]:
+        return "With code"
+    if deal["discount_pct"]:
+        return f"{deal['discount_pct']}% off"
+    return "Price checked" if shop_price_note(deal)[0].startswith("Price confirmed") else ""
 
 
 def _over_budget(deal, search):
@@ -220,62 +275,139 @@ def _short_post_url(url):
     return re.sub(r"/deals/.*-(\d+)$", r"/share-deal/\1", url)
 
 
-def _photo_html(deal, cids, box):
-    """The photo centred in a white square, sized by hand because mail apps
-    don't agree on object-fit. Photos are nearly always on white already."""
-    photo = deal["photo"]
-    cid = cids.get(photo["url"]) if photo else None
-    if not cid:
-        return (f'<table role="presentation" cellpadding="0" cellspacing="0"><tr><td class="label blank" width="{box}" '
-                f'height="{box}" align="center" style="background:{LINE};border-radius:6px;color:#8A919C;'
-                f'font:800 {box // 3}px/1 Arial,sans-serif">{_esc(deal["currency"])}</td></tr></table>')
-    scale = box / max(photo["width"], photo["height"])
-    width, height = max(1, round(photo["width"] * scale)), max(1, round(photo["height"] * scale))
-    left, top = (box - width) // 2, (box - height) // 2
-    return (f'<img src="cid:{cid}" width="{width}" height="{height}" alt="" style="display:block;border:0;'
-            f'background:#fff;border-radius:6px;padding:{top}px {box - width - left}px {box - height - top}px {left}px">')
+class _Pictures:
+    """Prepares photos as an email needs them, each one once."""
+
+    def __init__(self, originals):
+        self._originals = originals  # {url: jpeg bytes}
+        self._made = {}  # {(url, how): (content id, jpeg bytes or None)}
+
+    def _content_id(self, deal, how, make):
+        photo = self._originals.get(deal["photo"]["url"]) if deal["photo"] else None
+        if not photo:
+            return None
+        key = (deal["photo"]["url"], how)
+        if key not in self._made:
+            self._made[key] = (f"p{len(self._made)}@deals", make(photo))
+        cid, picture = self._made[key]
+        return cid if picture else None
+
+    def tile(self, deal, width, height):
+        return self._content_id(deal, (width, height), lambda photo: deal_photos.tile(photo, width, height))
+
+    def star(self, deal, price, note):
+        return self._content_id(deal, (price, note), lambda photo: deal_photos.star(photo, price, note))
+
+    def used_in(self, page):
+        """{content id: jpeg bytes} for the finished page only. Mail apps list
+        pictures that aren't used as attachments."""
+        return {cid: picture for cid, picture in self._made.values() if picture and f'"cid:{cid}"' in page}
 
 
-def _deal_row(deal, cids, now, first=False, big=False, over=None):
-    """One deal as a table row: photo, then title, price and where it's from.
-    `over` marks a near miss: grey label, and says how far over budget it is."""
-    box = 96 if big else 72
-    name, details = split_title(deal["title"])
-    shop, post = _esc(deal["link_url"]), _esc(_short_post_url(deal["url"]))
-    shop_name = _esc(deal["retailer_name"] or "hotukdeals")
+def _tile_html(deal, pictures, box):
+    cid = pictures.tile(deal, 152, 152)
+    if cid:
+        return (f'<img src="cid:{cid}" width="{box}" height="{box}" alt="" '
+                f'style="display:block;border:0;border-radius:6px">')
+    return (f'<table role="presentation" cellpadding="0" cellspacing="0"><tr><td class="label blank" width="{box}" '
+            f'height="{box}" align="center" style="background:{LINE};border-radius:6px;color:#8A919C;'
+            f'font:800 {box // 3}px/1 Arial,sans-serif">{_esc(deal["currency"])}</td></tr></table>')
 
-    if deal["price"]:
-        price = (f'{_label(money(deal["currency"], deal["price"]), 23 if big else 19, grey=bool(over))}'
-                 f'&nbsp; at <u>{shop_name}</u>')
-    else:
-        price = f"No price given, see <u>{shop_name}</u>"
 
-    lines = [_esc(line) for line in (over, _saving(deal)) if line]
+def _price_html(deal, size=19, grey=False):
+    """The price label and shop. The shop is only underlined if that's really
+    where the link goes, rather than to the hotukdeals post."""
+    shop = _esc(deal["retailer_name"] or "hotukdeals")
+    if deal["retailer_resolved"]:
+        shop = f"<u>{shop}</u>"
+    if not deal["price"]:
+        return f"No price given, see {shop}" if deal["retailer_resolved"] else "No price given, see <u>the post</u>"
+    return f'{_label(money(deal["currency"], deal["price"]), size, grey)}&nbsp; at {shop}'
+
+
+def _facts_html(deal, now):
+    """The small print under a deal, one fact per line, most pressing first."""
+    warning = f'<span class="warn" style="color:{WARN}">%s</span>'
+    ending, soon = ends(deal, now)
+    note, higher = shop_price_note(deal)
+    lines = [warning % ending if soon else ending] if ending else []
     if deal["voucher_code"]:
         lines.append(f'Use code <span class="ink" style="border:1px dashed #9AA1AC;border-radius:3px;padding:0 5px;'
                      f'color:{INK};font:600 13px/18px {CODE_FONT}">{_esc(deal["voucher_code"])}</span>')
     elif deal["needs_code"]:
         lines.append("Needs a code, shown on the hotukdeals post")
-    note, warn = shop_price_note(deal)
+    lines += [_esc(line) for line in (_saving(deal), _delivery(deal)) if line]
     if note:
-        lines.append(f'<span class="warn" style="color:{WARN}">{_esc(note)}</span>' if warn else _esc(note))
+        lines.append(warning % _esc(note) if higher else _esc(note))
     heat = f'{deal["temperature"]:,.0f}° on hotukdeals' if deal["temperature"] is not None else "hotukdeals post"
     posted = age(deal["posted_at"], now)
-    lines.append(f'<a href="{post}" class="soft" style="color:{SOFT}">{heat}</a>' + (f", {posted}" if posted else ""))
+    lines.append(f'<a href="{_esc(_short_post_url(deal["url"]))}" class="soft" style="color:{SOFT}">{heat}</a>'
+                 + (f", {posted}" if posted else ""))
+    return (f'<div class="soft" style="color:{SOFT};font-size:13px;line-height:19px;padding-top:5px">'
+            f'{"<br>".join(lines)}</div>')
 
-    details = f' <span class="soft" style="color:{SOFT};font-weight:400">{_esc(details)}</span>' if details else ""
+
+def _title_html(deal, limit, size):
+    name, details = split_title(deal["title"], limit)
+    if details:
+        details = f' <span class="soft" style="color:{SOFT};font-weight:400">{_esc(details)}</span>'
+    return f'<span style="font-weight:600;font-size:{size}px;line-height:{size + 5}px">{_esc(name)}{details}</span>'
+
+
+def _shop_link(deal, inner):
+    return f'<a href="{_esc(deal["link_url"])}" class="ink" style="color:{INK};text-decoration:none">{inner}</a>'
+
+
+def _deal_row(deal, pictures, now, first=False):
+    """One deal as a table row: photo, then title, price and small print."""
     border = "" if first else f"border-top:1px solid {LINE};"
-    size = "font-size:17px;line-height:22px" if big else "font-size:15px;line-height:20px"
     return (
-        f'<tr valign="top"><td width="{box + 14}" style="padding:14px 0">'
-        f'<a href="{shop}" style="text-decoration:none">{_photo_html(deal, cids, box)}</a></td>'
+        f'<tr valign="top"><td width="90" style="padding:14px 0">{_shop_link(deal, _tile_html(deal, pictures, 76))}</td>'
         f'<td class="line" style="{border}padding:13px 0 14px;font:400 14px/20px {FONT}">'
-        f'<a href="{shop}" class="ink" style="color:{INK};text-decoration:none">'
-        f'<span style="font-weight:600;{size}">{_esc(name)}{details}</span><br>'
-        f'<span style="display:inline-block;padding-top:7px">{price}</span></a>'
-        f'<div class="soft" style="color:{SOFT};font-size:13px;line-height:19px;padding-top:5px">{"<br>".join(lines)}</div>'
-        f"</td></tr>"
+        + _shop_link(deal, f'{_title_html(deal, 105, 15)}<br>'
+                           f'<span style="display:inline-block;padding-top:7px">{_price_html(deal)}</span>')
+        + f"{_facts_html(deal, now)}</td></tr>"
     )
+
+
+def _star_html(deal, pictures, now, search=None):
+    """The one deal worth stopping for: a wide photo with its price stuck on."""
+    price = money(deal["currency"], deal["price"])
+    name, details = split_title(deal["title"], 130)
+    cid = pictures.star(deal, price, _sticker_note(deal, now, search))
+    if cid:
+        photo = (f'<img src="cid:{cid}" width="560" alt="{_esc(name)}, {_esc(price)}" '
+                 f'style="display:block;border:0;width:100%;height:auto;border-radius:8px">')
+    else:
+        photo = _label(price, 44)
+    if deal["retailer_resolved"]:
+        button = f"{price} at {deal['retailer_name']}"
+    else:
+        button = f"{price}, see it on hotukdeals"
+    details = (f'<div class="soft" style="color:{SOFT};font-size:15px;line-height:21px;padding-top:3px">'
+               f'{_esc(details)}</div>') if details else ""
+    return (
+        f'<div style="font:400 15px/21px {FONT}">{_shop_link(deal, photo)}'
+        f'<div class="label ink" style="color:{INK};font:800 27px/30px Arial,sans-serif;padding-top:14px">{_esc(name)}</div>'
+        f'{details}<div style="padding:14px 0 5px"><a href="{_esc(deal["link_url"])}" class="button" '
+        f'style="display:inline-block;background:{INK};color:{YELLOW};border-radius:5px;padding:12px 20px;'
+        f'font-weight:600;font-size:16px;line-height:22px;text-decoration:none">{_esc(button)}</a></div>'
+        f"{_facts_html(deal, now)}</div>"
+    )
+
+
+def _pair_html(deals, pictures, now):
+    """Two runners-up side by side, at any screen width."""
+    cells = []
+    for deal, padding in zip(deals, ("0 8px 0 0", "0 0 0 8px")):
+        cid = pictures.tile(deal, 480, 400)
+        photo = (f'<img src="cid:{cid}" width="272" alt="" style="display:block;border:0;width:100%;height:auto;'
+                 f'border-radius:6px">') if cid else _tile_html(deal, pictures, 76)
+        cells.append(f'<td width="50%" style="padding:{padding};font:400 14px/20px {FONT}">'
+                     + _shop_link(deal, f'{photo}<span style="display:inline-block;padding:10px 0 5px">'
+                                        f'{_price_html(deal)}</span><br>{_title_html(deal, 70, 15)}')
+                     + f"{_facts_html(deal, now)}</td>")
+    return f'<div style="padding-top:12px">{_table([f"""<tr valign="top">{"".join(cells)}</tr>"""])}</div>'
 
 
 def _table(rows):
@@ -291,31 +423,55 @@ def _paragraph(text, style=""):
     return f'<p class="soft" style="margin:0;color:{SOFT};font:400 14px/20px {FONT};{style}">{text}</p>'
 
 
-def _search_html(search, deals, cids, now, first):
-    """A pinned search. Always shown, so no match is an answer, not a silence."""
-    rows = [_deal_row(d, cids, now, first=i == 0) for i, d in enumerate(deals)]
-    status = _paragraph(_esc(_search_status(search, len(deals))), "padding-top:2px")
+def _search_html(search, deals, pictures, now, first, star=None):
+    """A pinned search. Always shown, so no match is an answer, not a silence:
+    a line or two when there's nothing, and the star treatment when there is."""
+    result = _label(_search_result(search, len(deals)), 15, grey=not deals)
+    parts = [_table([f'<tr valign="top"><td>{_heading(search["name"])}</td><td align="right" '
+                     f'style="white-space:nowrap;padding-left:12px">{result}</td></tr>']),
+             _paragraph(_esc(_search_details(search)), "padding-top:2px")]
+    if star:
+        parts.append(f'<div style="padding-top:14px">{_star_html(star, pictures, now, search)}</div>')
+    others = [d for d in deals if d is not star]
+    if others:
+        parts.append(_table(_deal_row(d, pictures, now, first=i == 0) for i, d in enumerate(others)))
     if not deals and search["closest"]:
-        status += _paragraph("The closest right now:", "padding-top:10px")
-        rows = [_deal_row(search["closest"], cids, now, first=True, over=_over_budget(search["closest"], search))]
+        parts.append(_closest_html(search["closest"], search, pictures, now))
     border = "" if first else f"border-top:1px solid {LINE};"
     return (f'<tr><td class="panel" style="background:{PANEL};padding:0 20px"><div class="line" '
-            f'style="{border}padding:18px 0 {4 if rows else 18}px">{_heading(search["name"])}{status}'
-            f'{_table(rows) if rows else ""}</div></td></tr>')
+            f'style="{border}padding:16px 0 18px">{"".join(parts)}</div></td></tr>')
+
+
+def _closest_html(deal, search, pictures, now):
+    """The near miss, kept small: it's context, not a recommendation."""
+    posted = age(deal["posted_at"], now)
+    text = (f'<span class="soft" style="color:{SOFT}">Closest:</span> '
+            f'<b style="font-weight:600">{_esc(split_title(deal["title"], 60)[0])}</b><br>'
+            f'<span style="display:inline-block;padding:3px 0 2px">{_price_html(deal, 15, grey=True)}</span><br>'
+            f'<span class="soft" style="color:{SOFT};font-size:13px">{_esc(_over_budget(deal, search))}'
+            f'{f", posted {posted}" if posted else ""}</span>')
+    row = (f'<tr><td width="82">{_shop_link(deal, _tile_html(deal, pictures, 68))}</td>'
+           f'<td style="font:400 14px/20px {FONT}">{_shop_link(deal, text)}</td></tr>')
+    return f'<div style="padding-top:12px">{_table([row])}</div>'
 
 
 def _section_html(title, rows, more_url=None):
+    """A headed section. `rows` is a list of table rows, or any other HTML."""
     more = ""
     if more_url:
         more = (f'<td align="right" valign="bottom" style="font:400 13px/20px {FONT}">'
                 f'<a href="{_esc(more_url)}" class="soft" style="color:{SOFT}">See more</a></td>')
     return (f'<tr><td style="padding:26px 20px 0"><div class="rule" style="border-top:3px solid {INK};padding-top:10px">'
-            f'{_table([f"<tr><td>{_heading(title)}</td>{more}</tr>"])}{_table(rows)}</div></td></tr>')
+            f'{_table([f"<tr><td>{_heading(title)}</td>{more}</tr>"])}'
+            f'{rows if isinstance(rows, str) else _table(rows)}</div></td></tr>')
 
 
-def _page(headline, subline, now, preview, rows, prices=True):
-    """The frame all three emails share. `preview` is the grey text an inbox
-    shows after the subject; the invisible padding stops body text joining it."""
+def _page(headline, subline, now, preview, rows, count=None, prices=True):
+    """The frame all three emails share. `count` is set huge before the
+    headline. `preview` is the grey text an inbox shows after the subject; the
+    invisible padding stops body text joining it."""
+    number = f'<span style="font-size:96px">{count:,}</span> ' if count else ""
+    subline = f'<div style="padding-top:{0 if count else 8}px">{_esc(subline)}</div>' if subline else ""
     repo = os.environ.get("GITHUB_REPOSITORY")
     settings = ""
     if repo:
@@ -326,22 +482,26 @@ def _page(headline, subline, now, preview, rows, prices=True):
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">'
         '<meta name="format-detection" content="telephone=no,date=no,address=no,email=no,url=no">'
-        f"<title>{_esc(headline)}</title>{HEAD_CSS}</head>"
+        f"<title>Hidden Gem Deals</title>{HEAD_CSS}</head>"
         f'<body class="page" style="margin:0;padding:0;background:{PAGE};-webkit-text-size-adjust:100%">'
         f'<div style="display:none;max-height:0;overflow:hidden">{_esc(preview)}{"&#847;&zwnj;&nbsp;" * 60}</div>'
         f'<table role="presentation" class="page" width="100%" cellpadding="0" cellspacing="0" style="background:{PAGE}">'
         '<tr><td class="outer" align="center">'
         '<table role="presentation" class="card" width="600" cellpadding="0" cellspacing="0" '
         f'style="width:100%;max-width:600px;background:{CARD};text-align:left">'
-        f'<tr><td style="background:{YELLOW};padding:22px 20px 20px">'
-        f'<h1 class="label" style="margin:0;color:{INK};font:800 34px/36px Arial,sans-serif">{_esc(headline)}</h1>'
-        f'<p style="margin:0;padding-top:4px;color:{INK};font:400 15px/20px {FONT}">{_esc(subline)}<br>{_when(now)}</p></td></tr>'
+        f'<tr><td class="head headink" style="background:{YELLOW};color:{INK};padding:14px 20px 16px;'
+        f'font:400 15px/21px {FONT}">'
+        + _table([f'<tr class="headink" style="color:{INK};font:400 14px/20px {FONT}"><td><b style="font-weight:600">'
+                  f'Hidden Gem Deals</b></td><td align="right">{now:%a} {now.day} {now:%B}</td></tr>'])
+        + f'<h1 class="label" style="margin:0;padding-top:{8 if count else 10}px;'
+        f'font:800 {38 if count else 46}px/{78 if count else 48}px Arial,sans-serif">{number}{_esc(headline)}</h1>'
+        f"{subline}</td></tr>"
         f'{"".join(rows)}'
         f'<tr><td style="padding:26px 20px 30px"><div class="line" style="border-top:1px solid {LINE};padding-top:16px">'
         + (_paragraph("Prices come from hotukdeals posts and can change or run out, so check the shop's page before "
                       "you pay. Degrees are hotukdeals votes: the higher, the more people rate the deal.",
                       "font-size:13px;padding-bottom:8px") if prices else "")
-        + _paragraph(f"Your deal finder checks twice a day.{settings}", "font-size:13px")
+        + _paragraph(f"You get this every {_plural(EMAIL_EVERY_DAYS, 'day')}.{settings}", "font-size:13px")
         + "</div></td></tr></table></td></tr></table></body></html>"
     )
 
@@ -355,31 +515,22 @@ def _deal_text(deal, now, over=None):
     if deal["voucher_code"]:
         code = f"Use code {deal['voucher_code']}"
     heat = f"{deal['temperature']:,.0f}° on hotukdeals" if deal["temperature"] is not None else ""
-    facts = [over, _saving(deal), code, shop_price_note(deal)[0], heat, age(deal["posted_at"], now).capitalize()]
+    facts = [ends(deal, now)[0], over, _saving(deal), code, _delivery(deal), shop_price_note(deal)[0], heat,
+             age(deal["posted_at"], now).capitalize()]
     return (f"* {' '.join(deal['title'].split())}\n"
             f"  {'. '.join([price + where, *(f for f in facts if f)])}.\n"
             f"  {deal['link_url']}\n")
 
 
 def _search_text(search, deals, now):
-    lines = [search["name"], _search_status(search, len(deals)), ""]
+    lines = [f"{search['name'].upper()}: {_search_result(search, len(deals))}", _search_details(search), ""]
     lines += [_deal_text(d, now) for d in deals]
     if not deals and search["closest"]:
-        lines += ["The closest right now:", _deal_text(search["closest"], now, _over_budget(search["closest"], search))]
+        lines += ["Closest:", _deal_text(search["closest"], now, _over_budget(search["closest"], search))]
     return "\n".join(lines)
 
 
 # --- The three emails -------------------------------------------------------
-
-def _content_ids(photos):
-    return {url: f"p{i}@deals" for i, url in enumerate(photos)}
-
-
-def _used_images(page, cids, photos):
-    """{content id: bytes} for the photos in the finished page. Mail apps list
-    any that aren't used as attachments."""
-    return {cid: photos[url] for url, cid in cids.items() if f'"cid:{cid}"' in page}
-
 
 def _fit(build):
     """The fullest version of an email that Gmail will show without cutting off.
@@ -393,22 +544,26 @@ def _fit(build):
     return page
 
 
-def _top_picks(deals):
-    """The hottest priced deals, one per category, once there are plenty."""
-    if len(deals) < MIN_DEALS_FOR_TOP_PICKS:
-        return []
-    picks = []
-    for deal in sorted(deals, key=lambda d: -(d["temperature"] or 0)):
-        if deal["price"] and deal["category"] not in {p["category"] for p in picks}:
-            picks.append(deal)
-    return picks[:TOP_PICKS]
+def _choose(matches, others):
+    """The star of the email and the two runners-up: (deal or None, [deals]).
+    A match for a pinned search beats any other deal, however hot."""
+    star = next((d for d in matches if d["price"]), None)
+    hottest = sorted((d for d in others if d["price"]), key=lambda d: -(d["temperature"] or 0))
+    if not star and hottest:
+        star = hottest[0]
+    left = [d for d in others if d is not star]
+    runners_up = []
+    for deal in hottest:  # each from a different category, for variety
+        if deal is not star and deal["category"] not in {d["category"] for d in [star, *runners_up]}:
+            runners_up.append(deal)
+    return star, runners_up[:2] if len(left) >= MIN_DEALS_FOR_RUNNERS_UP and len(runners_up) >= 2 else []
 
 
 def digest(deals, categories, photos, now=None):
     """`deals` in the order to show them; `categories` is one health entry per
     category, as returned by process_category; `photos` is {url: jpeg_bytes}."""
     now = now or uk_now()
-    cids = _content_ids(photos)
+    pictures = _Pictures(photos)
     unique = {}
     for deal in deals:  # the same post can turn up in two categories
         unique.setdefault(deal["url"], deal)
@@ -416,33 +571,35 @@ def digest(deals, categories, photos, now=None):
     by_category = {c["name"]: [d for d in deals if d["category"] == c["name"]] for c in categories}
     pinned = [c for c in categories if c["pinned"]]
     others = [c for c in categories if not c["pinned"]]
-    picks = _top_picks([d for c in others for d in by_category[c["name"]]])
-    rest = {c["name"]: [d for d in by_category[c["name"]] if d not in picks] for c in others}
-    quiet = _quiet_line([c for c in others if not by_category[c["name"]]])
     matches = [d for c in pinned for d in by_category[c["name"]]]
+    star, runners_up = _choose(matches, [d for c in others for d in by_category[c["name"]]])
+    picked = {d["url"] for d in [star, *runners_up] if d}
+    rest = {c["name"]: [d for d in by_category[c["name"]] if d["url"] not in picked] for c in others}
+    quiet = _quiet_line([c for c in others if not by_category[c["name"]]])
 
+    lead = star or deals[0]
+    subject = _subject_line(lead, len(deals) - 1)
     if matches:
-        subject = f"{matches[0]['category']}: {_subject_line(matches[0], len(deals) - 1)}"
-    else:
-        lead = max(deals, key=lambda d: (bool(d["price"]), d["temperature"] or 0))
-        subject = _subject_line(lead, len(deals) - 1)
-    preview = " ".join(f"{c['name']}: {_search_status(c, len(by_category[c['name']]))}" for c in pinned)
+        subject = f"{lead['category']}: {subject}"
+    preview = " ".join(f"{c['name']}: {_search_result(c, len(by_category[c['name']])).lower()}." for c in pinned)
 
     def build(per_category):
-        shown = len(picks) + sum(len(d[:per_category]) for d in rest.values()) + len(matches)
-        count = _plural(len(deals), "new deal") + (f", best {shown} shown" if shown < len(deals) else "")
-        rows = [_search_html(c, by_category[c["name"]], cids, now, i == 0) for i, c in enumerate(pinned)]
-        if picks:
-            rows.append(_section_html("Hottest deals", [
-                _deal_row(d, cids, now, first=i == 0, big=True) for i, d in enumerate(picks)]))
+        rows = [_search_html(c, by_category[c["name"]], pictures, now, i == 0,
+                             star if star in by_category[c["name"]] else None) for i, c in enumerate(pinned)]
+        if star and star not in matches:
+            rows.append(_section_html("Top deal", f'<div style="padding-top:12px">{_star_html(star, pictures, now)}</div>'))
+        if runners_up:
+            rows.append(_section_html("Also hot", _pair_html(runners_up, pictures, now)))
         for c in others:
             if rest[c["name"]]:
                 rows.append(_section_html(c["name"], [
-                    _deal_row(d, cids, now, first=i == 0) for i, d in enumerate(rest[c["name"]][:per_category])
+                    _deal_row(d, pictures, now, first=i == 0) for i, d in enumerate(rest[c["name"]][:per_category])
                 ], c["source_url"]))
         if quiet:
             rows.append(f'<tr><td style="padding:22px 20px 0">{_paragraph(_esc(quiet))}</td></tr>')
-        return _page("Hidden Gem Deals", count, now, preview, rows)
+        shown = len(matches) + len(picked - {d["url"] for d in matches}) + sum(len(d[:per_category]) for d in rest.values())
+        return _page("new deal" if len(deals) == 1 else "new deals",
+                     f"Here are the best {shown}." if shown < len(deals) else "", now, preview, rows, count=len(deals))
 
     text = [f"HIDDEN GEM DEALS\n{_plural(len(deals), 'new deal')}. {_when(now)}\n"]
     text += [_search_text(c, by_category[c["name"]], now) for c in pinned]
@@ -451,21 +608,21 @@ def digest(deals, categories, photos, now=None):
             text.append(f"{c['name'].upper()}\n" + "\n".join(_deal_text(d, now) for d in by_category[c["name"]]))
     text += [quiet, "Prices come from hotukdeals posts and can change, so check the shop's page before you pay."]
     page = _fit(build)
-    return Message(subject, "\n".join(text), page, _used_images(page, cids, photos))
+    return Message(subject, "\n".join(text), page, pictures.used_in(page))
 
 
 def nothing_new(categories, photos, now=None):
     now = now or uk_now()
-    cids = _content_ids(photos)
+    pictures = _Pictures(photos)
     pinned = [c for c in categories if c["pinned"]]
-    checked = f"{_plural(sum(c['listings_found'] for c in categories), 'deal')} checked, none new and good enough to send."
+    checked = f"{_plural(sum(c['listings_found'] for c in categories), 'deal')} checked, none worth sending."
     quiet = _quiet_line([c for c in categories if not c["pinned"]])
-    rows = [_search_html(c, [], cids, now, i == 0) for i, c in enumerate(pinned)]
+    rows = [_search_html(c, [], pictures, now, i == 0) for i, c in enumerate(pinned)]
     rows.append(f'<tr><td style="padding:22px 20px 0">{_paragraph(_esc(quiet))}</td></tr>')
-    page = _page("Nothing new this time", checked, now, checked, rows)
-    text = "\n".join([f"NOTHING NEW THIS TIME\n{checked} {_when(now)}\n",
+    page = _page("Nothing new", checked, now, checked, rows)
+    text = "\n".join([f"NOTHING NEW\n{checked} {_when(now)}\n",
                       *(_search_text(c, [], now) for c in pinned), quiet])
-    return Message("Deal finder: nothing new this time", text, page, _used_images(page, cids, photos))
+    return Message("Deal finder: nothing new this time", text, page, pictures.used_in(page))
 
 
 def problem(problems, now=None):
@@ -485,7 +642,7 @@ def problem(problems, now=None):
     log = (f' <a href="{_esc(log_url)}" class="soft" style="color:{SOFT}">See the full log</a>.') if log_url else ""
     rows = [_section_html("What went wrong", items),
             _section_html("What to do", [f'<tr><td style="padding-top:8px">{_paragraph(_esc(advice) + log)}</td></tr>'])]
-    text = "\n".join(["THE DEAL FINDER HAD A PROBLEM", intro, "", *(f"* {what}: {detail}" for what, detail in problems),
+    text = "\n".join(["SOMETHING BROKE", intro, "", *(f"* {what}: {detail}" for what, detail in problems),
                       "", advice, *([f"Full log: {log_url}"] if log_url else [])])
     return Message(f"Deal finder problem: {', '.join(what for what, _ in problems)}", text,
-                   _page("The deal finder had a problem", intro, now, intro, rows, prices=False), {})
+                   _page("Something broke", intro, now, intro, rows, prices=False), {})

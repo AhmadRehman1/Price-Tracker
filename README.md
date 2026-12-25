@@ -13,8 +13,8 @@ doing all the work for now. Each flagged gem also gets its retailer's own
 live price checked against what hotukdeals claims, via a real headless
 browser — see "Retailer price verification".
 
-Runs free on GitHub Actions twice a day, morning and evening — no server,
-no laptop that has to stay on — and emails you via `notify.py`. ("Free"
+Emails you every 2 days, free on GitHub Actions — no server, no laptop that
+has to stay on. ("Free"
 with one optional exception — see
 "Retailer price verification" for the one piece of this project with any
 real, if likely small, recurring cost, and it's off unless you turn it on.)
@@ -64,10 +64,8 @@ Private is the better default here. Nothing in the code is secret (your
 the code itself), but `watch_categories.json` reveals things like your
 budget and what you're shopping for — not sensitive, but no reason to make
 it public either. GitHub Actions works exactly the same on a private repo,
-and the free tier gives 2,000 Actions minutes/month — this workflow uses
-well under a minute of real work per run, 6 times a day (plus 6 near-instant
-skipped stub runs the DST-safe schedule fires and immediately exits), so
-nowhere close to that limit.
+and the free tier gives 2,000 Actions minutes/month — this workflow runs
+once a day for a few minutes at most, so nowhere close to that limit.
 
 To switch: repo page → **Settings** → scroll to the **Danger Zone** at
 the bottom → **Change visibility** → **Make private**.
@@ -104,7 +102,7 @@ the bottom → **Change visibility** → **Make private**.
    the first run.
 
 5. **Enable Actions** if prompted (Actions tab → "I understand, enable").
-   The workflow runs automatically twice a day (GitHub can start it hours late), or you
+   It then emails you every 2 days on its own (GitHub can start it hours late), or you
    can trigger it manually: Actions → Price Check → Run workflow.
 
 ## How it works
@@ -139,16 +137,24 @@ a supermarket reduced sticker: black prices on yellow labels.
 
 From top to bottom, the digest has:
 
-1. **Pinned searches** (any category with `"pinned": true`, currently Dad's
-   two). These always appear, even with no match. If nothing fits, the
-   cheapest deal up to 25% over budget is shown with a grey price label.
-2. **Hottest deals**: the three with the most votes, once there are 8 or more
-   deals to choose from. One per category, and only deals with a price.
-3. **Everything else by category**, with a photo, price, shop, voucher code,
-   votes and how old the post is.
+1. **How many new deals there are**, set like a shelf price.
+2. **Pinned searches** (any category with `"pinned": true`, currently Dad's
+   two). These always appear. With no match they stay small and show the
+   cheapest deal up to 25% over budget, with a grey price label.
+3. **The star deal**: one big photo with its price stuck on. A match for a
+   pinned search always gets this spot. Otherwise it's the deal with the most
+   votes that has a price.
+4. **Also hot**: the next two, from different categories, if there are plenty.
+5. **Everything else by category**, with a photo, price, shop, voucher code,
+   delivery cost, end date, votes and how old the post is.
 
-The title and photo open the shop. The votes ("1,240° on hotukdeals") open the
-hotukdeals post, which has the comments.
+The title and photo open the shop. If the shop's name isn't underlined, its
+link couldn't be found, so they open the hotukdeals post instead. The votes
+("1,240° on hotukdeals") always open the post, which has the comments.
+
+`deal_photos.py` turns hotukdeals' mismatched photos into matching tiles, and
+draws the sticker on the star deal. The sticker's font, Barlow Condensed, is in
+`fonts/` with its licence.
 
 Things to keep if you change the design, because each one has gone wrong or
 easily could:
@@ -208,7 +214,7 @@ adjust that constant, or set `min_temperature` per category instead.
 
 ### Three kinds of email, so silence never has to be interpreted
 
-Every run sends at least one of these:
+Every 2 days you get at least one of these:
 
 1. **The digest**, when there's at least one new deal. The subject names the
    best one, and a match for a pinned search always comes first.
@@ -1018,10 +1024,13 @@ for its actual listing.
 - **Blocked/CAPTCHA'd**: some sites (especially Amazon on repeated automated
   hits) may occasionally block the scraper. If a category errors out, it's
   skipped for that run and retried next time — it won't crash the others.
-- **Too many/few alerts**: each category sends its best 6 deals per run
-  (`max_gems` in `watch_categories.json` changes that). The workflow runs
-  at 6:17 and 18:17 UTC, but GitHub often starts it hours late. That's
-  harmless: every run does the scan whenever it starts.
+- **Too many/few deals**: each category sends its best 6 per email
+  (`max_gems` in `watch_categories.json` changes that).
+- **Too many/few emails**: change `EMAIL_EVERY_DAYS` in `email_templates.py`
+  (whole days, 1 or more).
+  The workflow wakes up every morning and only sends an email when one is
+  due, so on days in between you'll see a quick run that says "No email due
+  yet". Runs you start by hand always send one.
 - **Every run fails in seconds with no log**: open the run and read the
   annotation. "Recent account payments have failed or your spending limit
   needs to be increased" is a GitHub billing block, fixed under GitHub →

@@ -153,12 +153,12 @@ def find_deal_links(soup, base_url):
 
 
 def _photo(image):
-    """{"url", "width", "height"} for a small JPEG of a deal's photo, or None."""
+    """{"url", "width", "height"} for a JPEG of a deal's photo, or None."""
     if not image or not image.get("width") or not image.get("height"):
         return None
     name = image["name"]
     return {
-        "url": f"https://images.hotukdeals.com/{image['path']}/{name}/re/200x200/qt/75/{name}.jpg",
+        "url": f"https://images.hotukdeals.com/{image['path']}/{name}/re/768x768/qt/60/{name}.jpg",
         "width": image["width"],
         "height": image["height"],
     }
@@ -201,6 +201,8 @@ def extract_threads(soup):
             # is needed rather than print it.
             "voucher_code": None if thread.get("isVoucherCodeHidden") else thread.get("voucherCode") or None,
             "needs_code": bool(thread.get("voucherCode")),
+            "ends_at": (thread.get("endDate") or {}).get("timestamp"),
+            "delivery": (thread.get("shipping") or {}).get("price"),
             "photo": _photo(thread.get("mainImage")),
             "description": thread.get("listCardDescription") or "",
         }
@@ -444,6 +446,14 @@ def resolve_retailer_link(deal_url):
 
     try:
         redirect_resp = requests.get(cloaked_url, headers=HEADERS, timeout=15, allow_redirects=True)
+    except requests.Timeout as e:
+        # Some shops are too slow to answer a script (John Lewis usually is),
+        # but by now we know the address, and it opens fine in a browser.
+        slow_url = e.request.url if e.request is not None else ""
+        if not slow_url or "hotukdeals.com" in slow_url:
+            print(f"  [!] Couldn't follow retailer redirect: {e}")
+            return None, retailer_name
+        return slow_url, retailer_name
     except requests.RequestException as e:
         print(f"  [!] Couldn't follow retailer redirect: {e}")
         return None, retailer_name
@@ -515,6 +525,8 @@ def build_gem_entry(category, deal, current_price, original_price, temperature, 
         "posted_at": deal.get("posted_at"),
         "voucher_code": deal.get("voucher_code"),
         "needs_code": deal.get("needs_code", False),
+        "ends_at": deal.get("ends_at"),
+        "delivery": deal.get("delivery"),
         "photo": deal.get("photo"),
     }
 
@@ -741,8 +753,8 @@ def fetch_photos(gems):
             resp.raise_for_status()
         except requests.RequestException:
             return None
-        # 200px JPEGs run to about 6KB; anything huge isn't the thumbnail.
-        return resp.content if resp.content[:2] == b"\xff\xd8" and len(resp.content) < 60_000 else None
+        # These run to about 30KB each. Anything huge is not what was asked for.
+        return resp.content if resp.content[:2] == b"\xff\xd8" and len(resp.content) < 400_000 else None
 
     urls = list({g["photo"]["url"] for g in gems if g["photo"]})
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -835,9 +847,37 @@ def check_scanner_health(health, all_gems):
     _send(email_templates.problem(lines))
 
 
+def hours_since_last_run(state, now=None):
+    """Hours since any category was last read successfully, or None if never.
+    A run whose email failed doesn't count, because it saves no state."""
+    times = [datetime.fromisoformat(c["last_checked"]) for c in state.values() if c.get("last_checked")]
+    if not times:
+        return None
+    return ((now or datetime.now(timezone.utc)) - max(times)).total_seconds() / 3600
+
+
+def email_due(state, now=None):
+    """Whether it's time for the next email.
+
+    The workflow wakes this up once a day, and it only carries on every
+    EMAIL_EVERY_DAYS. That's measured from the last run rather than by date,
+    because GitHub starts runs hours late and sometimes misses one. This way
+    the next day's run catches up, instead of waiting for the next right date.
+    The 12 hours' slack sits midway between two daily runs, so a late start
+    never tips it the wrong way."""
+    waited = hours_since_last_run(state, now)
+    return waited is None or waited >= email_templates.EMAIL_EVERY_DAYS * 24 - 12
+
+
 def main():
     categories = load_json(CATEGORIES_FILE, [])
     state = load_json(STATE_FILE, {})
+
+    # Runs started by hand always go ahead.
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not email_due(state):
+        print(f"::notice::No email due yet. The last run was {hours_since_last_run(state):.0f} hours ago, "
+              f"and emails go out every {email_templates.EMAIL_EVERY_DAYS} days.")
+        return
 
     if not categories:
         print("No categories configured in watch_categories.json — nothing to do.")
