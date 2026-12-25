@@ -1,7 +1,8 @@
 """
-The three emails deal_finder.py sends: the deals digest, the "nothing new"
-note and the problem report. Each function returns a Message. Nothing here
-touches the network or SMTP, so every email can be tested and previewed offline.
+The emails deal_finder.py sends: the deals digest, the alert for a pinned
+search, the "nothing new" note and the problem report. Each function returns a
+Message. Nothing here touches the network or SMTP, so every email can be tested
+and previewed offline.
 
 The look is a UK supermarket reduced sticker: black on yellow, used only for
 the header and for prices that meet the search. A price that doesn't (the
@@ -29,8 +30,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import deal_photos
 
-# How often to send an email, in whole days. deal_finder.email_due() uses it too,
-# so changing it here is all it takes.
+# How often to send the digest, in whole days. deal_finder.digest_due() uses it
+# too, so changing it here is all it takes. Alerts don't wait for it.
 EMAIL_EVERY_DAYS = 2
 
 # Leaves room for the few percent that encoding the message adds.
@@ -82,6 +83,9 @@ a[x-apple-data-detectors]{color:inherit!important;text-decoration:none!important
 .blank{background:#343942!important;color:#7C8491!important}
 }
 </style>""".replace("LABEL_FONT", LABEL_FONT)
+
+
+EVERY = "day" if EMAIL_EVERY_DAYS == 1 else f"{EMAIL_EVERY_DAYS} days"
 
 
 class Message(NamedTuple):
@@ -171,7 +175,9 @@ def _search_rule(search):
 def _search_result(search, found):
     if not search["fetch_ok"]:
         return "Not checked"
-    return f"{found} found" if found else "Not yet"
+    if found:
+        return f"{found} found"
+    return "Nothing new" if search["still_live"] else "Not yet"
 
 
 def _search_details(search):
@@ -331,6 +337,8 @@ def _facts_html(deal, now):
     ending, soon = ends(deal, now)
     note, higher = shop_price_note(deal)
     lines = [warning % ending if soon else ending] if ending else []
+    if deal["one_of_several"]:
+        lines.append("One of several items in the post")
     if deal["voucher_code"]:
         lines.append(f'Use code <span class="ink" style="border:1px dashed #9AA1AC;border-radius:3px;padding:0 5px;'
                      f'color:{INK};font:600 13px/18px {CODE_FONT}">{_esc(deal["voucher_code"])}</span>')
@@ -380,10 +388,9 @@ def _star_html(deal, pictures, now, search=None):
                  f'style="display:block;border:0;width:100%;height:auto;border-radius:8px">')
     else:
         photo = _label(price, 44)
-    if deal["retailer_resolved"]:
-        button = f"{price} at {deal['retailer_name']}"
-    else:
-        button = f"{price}, see it on hotukdeals"
+    button = f"{price} at {deal['retailer_name']}" if deal["retailer_name"] else price
+    if not deal["retailer_resolved"]:
+        button += ", see the post"
     details = (f'<div class="soft" style="color:{SOFT};font-size:15px;line-height:21px;padding-top:3px">'
                f'{_esc(details)}</div>') if details else ""
     return (
@@ -435,20 +442,23 @@ def _search_html(search, deals, pictures, now, first, star=None):
     others = [d for d in deals if d is not star]
     if others:
         parts.append(_table(_deal_row(d, pictures, now, first=i == 0) for i, d in enumerate(others)))
-    if not deals and search["closest"]:
-        parts.append(_closest_html(search["closest"], search, pictures, now))
+    if not deals and (search["still_live"] or search["closest"]):
+        parts.append(_nothing_new_html(search, pictures, now))
     border = "" if first else f"border-top:1px solid {LINE};"
     return (f'<tr><td class="panel" style="background:{PANEL};padding:0 20px"><div class="line" '
             f'style="{border}padding:16px 0 18px">{"".join(parts)}</div></td></tr>')
 
 
-def _closest_html(deal, search, pictures, now):
-    """The near miss, kept small: it's context, not a recommendation."""
+def _nothing_new_html(search, pictures, now):
+    """An earlier match that's still live, or the nearest miss. Kept small:
+    it's context, not news."""
+    deal = search["still_live"] or search["closest"]
+    lead, why = ("Still there:", "already sent") if search["still_live"] else ("Closest:", _over_budget(deal, search))
     posted = age(deal["posted_at"], now)
-    text = (f'<span class="soft" style="color:{SOFT}">Closest:</span> '
+    text = (f'<span class="soft" style="color:{SOFT}">{lead}</span> '
             f'<b style="font-weight:600">{_esc(split_title(deal["title"], 60)[0])}</b><br>'
-            f'<span style="display:inline-block;padding:3px 0 2px">{_price_html(deal, 15, grey=True)}</span><br>'
-            f'<span class="soft" style="color:{SOFT};font-size:13px">{_esc(_over_budget(deal, search))}'
+            f'<span style="display:inline-block;padding:3px 0 2px">{_price_html(deal, 15, not search["still_live"])}</span><br>'
+            f'<span class="soft" style="color:{SOFT};font-size:13px">{_esc(why[0].upper() + why[1:])}'
             f'{f", posted {posted}" if posted else ""}</span>')
     row = (f'<tr><td width="82">{_shop_link(deal, _tile_html(deal, pictures, 68))}</td>'
            f'<td style="font:400 14px/20px {FONT}">{_shop_link(deal, text)}</td></tr>')
@@ -466,7 +476,7 @@ def _section_html(title, rows, more_url=None):
             f'{rows if isinstance(rows, str) else _table(rows)}</div></td></tr>')
 
 
-def _page(headline, subline, now, preview, rows, count=None, prices=True):
+def _page(headline, subline, now, preview, rows, count=None, prices=True, when=None):
     """The frame all three emails share. `count` is set huge before the
     headline. `preview` is the grey text an inbox shows after the subject; the
     invisible padding stops body text joining it."""
@@ -501,7 +511,8 @@ def _page(headline, subline, now, preview, rows, count=None, prices=True):
         + (_paragraph("Prices come from hotukdeals posts and can change or run out, so check the shop's page before "
                       "you pay. Degrees are hotukdeals votes: the higher, the more people rate the deal.",
                       "font-size:13px;padding-bottom:8px") if prices else "")
-        + _paragraph(f"You get this every {_plural(EMAIL_EVERY_DAYS, 'day')}.{settings}", "font-size:13px")
+        + _paragraph(f"{when or f'You get this every {EVERY}, and an alert in between if a search at the top finds something.'}"
+                     f"{settings}", "font-size:13px")
         + "</div></td></tr></table></td></tr></table></body></html>"
     )
 
@@ -515,7 +526,7 @@ def _deal_text(deal, now, over=None):
     if deal["voucher_code"]:
         code = f"Use code {deal['voucher_code']}"
     heat = f"{deal['temperature']:,.0f}° on hotukdeals" if deal["temperature"] is not None else ""
-    facts = [ends(deal, now)[0], over, _saving(deal), code, _delivery(deal), shop_price_note(deal)[0], heat,
+    facts = [ends(deal, now)[0], "One of several items in the post" if deal["one_of_several"] else "", over, _saving(deal), code, _delivery(deal), shop_price_note(deal)[0], heat,
              age(deal["posted_at"], now).capitalize()]
     return (f"* {' '.join(deal['title'].split())}\n"
             f"  {'. '.join([price + where, *(f for f in facts if f)])}.\n"
@@ -525,12 +536,14 @@ def _deal_text(deal, now, over=None):
 def _search_text(search, deals, now):
     lines = [f"{search['name'].upper()}: {_search_result(search, len(deals))}", _search_details(search), ""]
     lines += [_deal_text(d, now) for d in deals]
-    if not deals and search["closest"]:
+    if not deals and search["still_live"]:
+        lines += ["Still there:", _deal_text(search["still_live"], now, "Already sent")]
+    elif not deals and search["closest"]:
         lines += ["Closest:", _deal_text(search["closest"], now, _over_budget(search["closest"], search))]
     return "\n".join(lines)
 
 
-# --- The three emails -------------------------------------------------------
+# --- The emails -------------------------------------------------------------
 
 def _fit(build):
     """The fullest version of an email that Gmail will show without cutting off.
@@ -609,6 +622,26 @@ def digest(deals, categories, photos, now=None):
     text += [quiet, "Prices come from hotukdeals posts and can change, so check the shop's page before you pay."]
     page = _fit(build)
     return Message(subject, "\n".join(text), page, pictures.used_in(page))
+
+
+def alert(matches, categories, photos, now=None):
+    """Sent between digests, as soon as a pinned search finds something. Only
+    the searches with a match are in it."""
+    now = now or uk_now()
+    pictures = _Pictures(photos)
+    by_category = {c["name"]: [d for d in matches if d["category"] == c["name"]] for c in categories}
+    found = [c for c in categories if by_category[c["name"]]]
+    star = matches[0]
+    subject = f"{star['category']}: {_subject_line(star, len(matches) - 1)}"
+    why = "This couldn't wait for your next email."
+    rows = [_search_html(c, by_category[c["name"]], pictures, now, i == 0, star if star in by_category[c["name"]] else None)
+            for i, c in enumerate(found)]
+    page = _page("Found one" if len(matches) == 1 else f"Found {len(matches)}", why, now, why, rows,
+                 when=f"You get an alert like this when a search finds something new. The full email comes every {EVERY}.")
+    text = "\n".join([f"FOUND {len(matches)}\n{why} {_when(now)}\n",
+                      *(_search_text(c, by_category[c["name"]], now) for c in found),
+                      "Prices come from hotukdeals posts and can change, so check the shop's page before you pay."])
+    return Message(subject, text, page, pictures.used_in(page))
 
 
 def nothing_new(categories, photos, now=None):

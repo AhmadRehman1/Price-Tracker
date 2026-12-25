@@ -374,6 +374,26 @@ def matches_keywords(title, include_keywords, exclude_keywords):
     return True
 
 
+def pick_item(deal, keywords):
+    """For a post listing several products, the part about the one we want.
+
+    hotukdeals files "Samsung Galaxy Z Fold6 / iPhone SE 5G £79" as a £479
+    Samsung, so a search for the iPhone would call it over budget. If only a
+    later part of the title matches, return the deal as that part, with its own
+    price. The photo and shop link belong to the main product, so they're
+    dropped and it links to the post."""
+    parts = [part.strip() for part in re.split(r"\s[/|]+\s", deal["title"])]
+    if not keywords or matches_keywords(parts[0], keywords, []):
+        return deal
+    for part in parts[1:]:
+        price = PRICE_RE.search(part)
+        if price and matches_keywords(part, keywords, []):
+            name = (part[:price.start()].rstrip() + " " + part[price.end():].lstrip()).strip()
+            return {**deal, "title": name, "price": to_float(price.group(1)), "original_price": None,
+                    "photo": None, "one_of_several": True}
+    return deal
+
+
 def extract_temperature(text):
     """Returns the deal's community "temperature" (hotukdeals' upvotes-minus-
     downvotes heat score) as an int, or None if no "N°" pattern is found in
@@ -477,24 +497,36 @@ def resolve_retailer_link(deal_url):
     return retailer_url, retailer_name
 
 
-def closest_over_budget(deals, category):
-    """The cheapest live deal that fits a search except for being up to 25%
-    over budget, or None. Shown for pinned searches that found no match, so
-    "nothing yet" also says how near the market is."""
-    limit = category["max_price"]
-    near = [
+def live_matches(deals, category, lowest, highest):
+    """Live deals that fit a search in every way, priced from lowest to highest,
+    best first: by laptop specs if the search has them, otherwise cheapest."""
+    fits = [
         deal for deal in deals
-        if deal.get("price") and limit < deal["price"] <= limit * 1.25
+        if deal.get("price") and lowest <= deal["price"] <= highest
         and not deal.get("expired")
         and matches_keywords(deal["title"], category.get("include_keywords", []), category.get("exclude_keywords", []))
         and not is_low_trust_retailer(deal.get("merchant"), None)
         and (not category.get("laptop_specs") or (deal_specs(deal)["ram_gb"] or 0) >= category.get("min_ram_gb", 0))
     ]
-    if not near:
-        return None
-    deal = min(near, key=lambda d: d["price"])
-    return build_gem_entry(category, deal, deal["price"], deal["original_price"], deal["temperature"], [],
-                           retailer_name=deal.get("merchant"))
+    if category.get("laptop_specs"):
+        return sorted(fits, key=lambda d: (-laptop_rank(deal_specs(d)), d["price"]))
+    return sorted(fits, key=lambda d: d["price"])
+
+
+def nothing_new_for(deals, category, sent):
+    """What to say about a pinned search with no new match: the best one already
+    sent that's still live, or else the cheapest that's up to 25% over budget.
+    Returns {"still_live": entry or None, "closest": entry or None}."""
+    def entry(found):
+        return build_gem_entry(category, found, found["price"], found["original_price"], found["temperature"], [],
+                               retailer_name=found.get("merchant")) if found else None
+
+    limit = category["max_price"]
+    still_live = [d for d in live_matches(deals, category, category.get("min_price", 0), limit) if d["url"] in sent]
+    if still_live:
+        return {"still_live": entry(still_live[0]), "closest": None}
+    over = live_matches(deals, category, limit + 0.01, limit * 1.25)
+    return {"still_live": None, "closest": entry(min(over, key=lambda d: d["price"], default=None))}
 
 
 def build_gem_entry(category, deal, current_price, original_price, temperature, reasons,
@@ -528,6 +560,7 @@ def build_gem_entry(category, deal, current_price, original_price, temperature, 
         "ends_at": deal.get("ends_at"),
         "delivery": deal.get("delivery"),
         "photo": deal.get("photo"),
+        "one_of_several": deal.get("one_of_several", False),
     }
 
 
@@ -593,7 +626,12 @@ def process_category(category, state, all_gems, retailer_price_budget):
     source_url = category["source_url"]
     source_urls = [source_url] + category.get("extra_source_urls", [])
     print(f"Scanning: {name} ({', '.join(source_urls)})")
-    cat_state = state.setdefault(name, {"seen_urls": []})
+    cat_state = state.setdefault(name, {})
+    # Most categories remember every deal they've looked at. A pinned search
+    # only remembers what it has sent, so a deal that was over budget is found
+    # if its price drops.
+    pinned = category.get("pinned", False)
+    memory = "sent_urls" if pinned else "seen_urls"
     # Kept as an ordered list (oldest-seen first), not just a set: the old
     # code tracked `seen` purely as a set and trimmed with `list(seen)[-N:]`,
     # but Python set iteration order isn't insertion order — that trim was
@@ -603,8 +641,9 @@ def process_category(category, state, all_gems, retailer_price_budget):
     # are today), but a real latent bug now that scan frequency and category
     # count are both going up. `seen_order` is the source of truth for what
     # gets kept; `seen` alongside it is just an O(1) membership check.
-    seen_order = list(cat_state["seen_urls"])
+    seen_order = list(cat_state.get(memory, []))
     seen = set(seen_order)
+    seen_before = frozenset(seen)
 
     deals, errors = {}, []
     for page_url in source_urls:
@@ -624,12 +663,12 @@ def process_category(category, state, all_gems, retailer_price_budget):
         print(f"  [!] {len(errors)} of {len(source_urls)} page(s) failed.")
     summary = {
         "name": name, "source_url": source_url, "currency": category["currency"],
-        "pinned": category.get("pinned", False), "max_price": category["max_price"],
-        "min_ram_gb": category.get("min_ram_gb"), "closest": None,
+        "pinned": pinned, "max_price": category["max_price"],
+        "min_ram_gb": category.get("min_ram_gb"), "closest": None, "still_live": None,
     }
     if len(errors) == len(source_urls):
         return {**summary, "fetch_ok": False, "listings_found": 0, "detail": "; ".join(errors)}
-    deal_links = list(deals.values())
+    deal_links = [pick_item(deal, category.get("include_keywords")) for deal in deals.values()]
     print(f"  Found {len(deal_links)} deals.")
 
     temperatures_seen = []
@@ -671,7 +710,7 @@ def process_category(category, state, all_gems, retailer_price_budget):
             continue
 
         # Mark as seen either way, so we don't re-check non-matches forever.
-        if deal["url"] not in seen:
+        if deal["url"] not in seen and (reasons or not pinned):
             seen.add(deal["url"])
             seen_order.append(deal["url"])
 
@@ -685,7 +724,10 @@ def process_category(category, state, all_gems, retailer_price_budget):
         print(f"  {len(candidates)} deals qualified, keeping the best {max_gems}.")
     for deal, current_price, original_price, temperature, reasons, rank in candidates[:max_gems]:
         print(f"  [+] Gem: {deal['title'][:70]} -> {reasons}")
-        retailer_url, retailer_name = resolve_retailer_link(deal["url"])
+        if deal.get("one_of_several"):
+            retailer_url, retailer_name = None, None  # the post's link is for its main product
+        else:
+            retailer_url, retailer_name = resolve_retailer_link(deal["url"])
         retailer_name = retailer_name or deal.get("merchant")
         if retailer_url:
             print(f"      -> retailer link resolved: {retailer_name or '?'} ({retailer_url[:80]})")
@@ -733,13 +775,15 @@ def process_category(category, state, all_gems, retailer_price_budget):
 
     # Trim state so it doesn't grow forever, keeping the most-recently-seen
     # MAX_SEEN_PER_CATEGORY URLs now that seen_order is actually ordered.
-    cat_state["seen_urls"] = seen_order[-MAX_SEEN_PER_CATEGORY:]
+    cat_state[memory] = seen_order[-MAX_SEEN_PER_CATEGORY:]
+    if pinned:
+        cat_state.pop("seen_urls", None)  # from before pinned searches had their own memory
     cat_state["last_checked"] = datetime.now(timezone.utc).isoformat()
     if new_gems == 0:
         print("  No new gems this run.")
 
-    if summary["pinned"] and new_gems == 0:
-        summary["closest"] = closest_over_budget(deal_links, category)
+    if pinned and new_gems == 0:
+        summary.update(nothing_new_for(deal_links, category, seen_before))
     return {**summary, "fetch_ok": True, "listings_found": len(deal_links),
             "detail": "; ".join(errors) or None}
 
@@ -769,8 +813,17 @@ def _send(message):
 
 def send_digest_email(all_gems, health):
     """One email covering every new gem found this run, grouped by category."""
-    shown = all_gems + [h["closest"] for h in health if h["closest"]]
-    return _send(email_templates.digest(all_gems, health, fetch_photos(shown)))
+    return _send(email_templates.digest(all_gems, health, fetch_photos(all_gems + _also_shown(health))))
+
+
+def send_alert_email(matches, health):
+    """Sent between digests, as soon as a pinned search finds something."""
+    return _send(email_templates.alert(matches, health, fetch_photos(matches)))
+
+
+def _also_shown(health):
+    """The already-sent or near-miss deals shown for searches with no new match."""
+    return [deal for h in health for deal in (h["still_live"], h["closest"]) if deal]
 
 
 def _health_problems(health):
@@ -793,8 +846,7 @@ def send_status_ping(health):
         print("Skipping status ping — health check email covers this run instead.")
         return
 
-    closest = [h["closest"] for h in health if h["closest"]]
-    _send(email_templates.nothing_new(health, fetch_photos(closest)))
+    _send(email_templates.nothing_new(health, fetch_photos(_also_shown(health))))
 
 
 # Below this many gems, a 0% retailer-link resolution rate is equally well
@@ -847,44 +899,67 @@ def check_scanner_health(health, all_gems):
     _send(email_templates.problem(lines))
 
 
-def hours_since_last_run(state, now=None):
-    """Hours since any category was last read successfully, or None if never.
-    A run whose email failed doesn't count, because it saves no state."""
-    times = [datetime.fromisoformat(c["last_checked"]) for c in state.values() if c.get("last_checked")]
-    if not times:
-        return None
-    return ((now or datetime.now(timezone.utc)) - max(times)).total_seconds() / 3600
+def last_digest(state):
+    """When the last digest went out, or None if there hasn't been one. Until
+    that's been recorded once, go by the last time anything was checked, because
+    every run used to send one."""
+    recorded = state.get("_digest", {}).get("last_sent")
+    times = [recorded] if recorded else [c["last_checked"] for c in state.values() if c.get("last_checked")]
+    return max(map(datetime.fromisoformat, times), default=None)
 
 
-def email_due(state, now=None):
-    """Whether it's time for the next email.
+def hours_since_digest(state, now=None):
+    previous = last_digest(state)
+    return None if previous is None else ((now or datetime.now(timezone.utc)) - previous).total_seconds() / 3600
 
-    The workflow wakes this up once a day, and it only carries on every
-    EMAIL_EVERY_DAYS. That's measured from the last run rather than by date,
-    because GitHub starts runs hours late and sometimes misses one. This way
-    the next day's run catches up, instead of waiting for the next right date.
-    The 12 hours' slack sits midway between two daily runs, so a late start
-    never tips it the wrong way."""
-    waited = hours_since_last_run(state, now)
-    return waited is None or waited >= email_templates.EMAIL_EVERY_DAYS * 24 - 12
+
+def digest_due(state, morning, now=None):
+    """Whether this scheduled run should send the digest.
+
+    It's meant for the morning run, every EMAIL_EVERY_DAYS. That's measured from
+    the last digest rather than by date, because GitHub starts runs hours late
+    and sometimes misses one. The 12 hours' slack sits midway between two
+    mornings, so a late start never tips it the wrong way. If the right morning
+    is missed altogether, the next run of any kind sends it 12 hours later."""
+    waited = hours_since_digest(state, now)
+    slack = -12 if morning else 12
+    return waited is None or waited >= email_templates.EMAIL_EVERY_DAYS * 24 + slack
+
+
+def check_pinned_searches(categories, state):
+    """Between digests, look at the pinned searches only, and send an email only
+    if one of them has a new match. Trouble loading a page is left for the
+    digest to report: this will be back in a few hours anyway."""
+    # Write this down first, or checking these would put off the next digest.
+    state["_digest"] = {"last_sent": last_digest(state).isoformat()}
+    pinned = [c for c in categories if c.get("pinned")]
+    matches = []
+    budget = {"remaining": MAX_RETAILER_PRICE_CHECKS_PER_RUN}
+    health = [process_category(category, state, matches, budget) for category in pinned]
+    if matches and not send_alert_email(matches, health):
+        print("::error::Alert not sent, so these deals will be retried next run.")
+        return 1
+    save_json(STATE_FILE, state)
+    print(f"::notice::{len(matches) or 'No'} new for {', '.join(c['name'] for c in pinned) or 'any pinned search'}. "
+          f"The last full email was {hours_since_digest(state):.0f} hours ago.")
 
 
 def main():
     categories = load_json(CATEGORIES_FILE, [])
     state = load_json(STATE_FILE, {})
 
-    # Runs started by hand always go ahead.
-    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not email_due(state):
-        print(f"::notice::No email due yet. The last run was {hours_since_last_run(state):.0f} hours ago, "
-              f"and emails go out every {email_templates.EMAIL_EVERY_DAYS} days.")
-        return
-
     if not categories:
         print("No categories configured in watch_categories.json — nothing to do.")
         return
 
+    # Runs started by hand always send the full email.
+    scheduled = os.environ.get("GITHUB_EVENT_NAME") == "schedule"
+    if scheduled and not digest_due(state, morning=bool(os.environ.get("MORNING_RUN"))):
+        return check_pinned_searches(categories, state)
+
     all_gems = []
     retailer_price_budget = {"remaining": MAX_RETAILER_PRICE_CHECKS_PER_RUN}
+    previous = last_digest(state)
     health = [process_category(category, state, all_gems, retailer_price_budget) for category in categories]
 
     # Only remember deals once the email about them has gone out. Saving first
@@ -892,6 +967,10 @@ def main():
     if all_gems and not send_digest_email(all_gems, health):
         print("::error::Digest not sent, so these deals will be retried next run.")
         return 1
+    # If nothing loaded at all, this one doesn't count and the next run tries again.
+    sent = datetime.now(timezone.utc) if any(h["fetch_ok"] for h in health) else previous
+    if sent:
+        state["_digest"] = {"last_sent": sent.isoformat()}
     save_json(STATE_FILE, state)
 
     if not all_gems:

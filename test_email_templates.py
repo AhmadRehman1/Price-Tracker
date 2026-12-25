@@ -39,14 +39,14 @@ def _deal(n=1, **overrides):
         "url": f"https://www.hotukdeals.com/deals/telly-{n}", "link_url": f"https://shop.example/{n}",
         "discount_pct": None, "temperature": n, "retailer_name": "Argos", "retailer_resolved": True, "shop_price": None,
         "posted_at": NOW.timestamp() - 7200, "voucher_code": None, "needs_code": False,
-        "ends_at": None, "delivery": None, "photo": {"url": f"photo-{n}", "width": 60, "height": 40},
+        "ends_at": None, "delivery": None, "one_of_several": False, "photo": {"url": f"photo-{n}", "width": 60, "height": 40},
     }
     return {**deal, **overrides}
 
 
 def _category(name="TVs", **overrides):
     return {"name": name, "source_url": "https://www.hotukdeals.com/tag/tv", "currency": "£", "pinned": False,
-            "max_price": 400, "min_ram_gb": None, "closest": None, "fetch_ok": True, "listings_found": 30, **overrides}
+            "max_price": 400, "min_ram_gb": None, "closest": None, "still_live": None, "fetch_ok": True, "listings_found": 30, **overrides}
 
 
 LAPTOP = _category("Laptop for Dad", pinned=True, min_ram_gb=16, listings_found=127)
@@ -105,6 +105,16 @@ class DigestTests(unittest.TestCase):
             self.assertIn("Up to £400, 16GB RAM or more. 127 checked.", part)
             self.assertIn("£19.98 over budget", part)
 
+    def test_earlier_match_that_is_still_live_is_not_called_not_yet(self):
+        # Otherwise the digest after an alert would seem to deny the alert.
+        earlier = _deal(5, title="ThinkPad L14 G3, 16GB RAM", price=339.99)
+        message = _digest([_deal()], [{**LAPTOP, "still_live": earlier}, _category()])
+        for part in (message.html, message.text):
+            self.assertIn("Nothing new", part)
+            self.assertIn("Still there:", part)
+            self.assertNotIn("Not yet", part)
+            self.assertNotIn("over budget", part)
+
     def test_pinned_match_is_the_star_however_hot_the_rest_are(self):
         match = _deal(1, category="Laptop for Dad", title="ThinkPad L14 G3, 16GB RAM", price=339.99)
         message = _digest([match, _deal(2, temperature=9000)], [LAPTOP, _category()], {"photo-1": PHOTO})
@@ -122,7 +132,7 @@ class DigestTests(unittest.TestCase):
 
     def test_star_button_says_where_it_really_goes(self):
         message = _digest([_deal(retailer_resolved=False, link_url="https://www.hotukdeals.com/deals/telly-1")], [_category()])
-        self.assertIn(">£101, see it on hotukdeals</a>", message.html)
+        self.assertIn(">£101 at Argos, see the post</a>", message.html)
 
     def test_runners_up_are_from_other_categories_and_not_repeated(self):
         names = ["TVs", "Toys", "Gaming"]
@@ -157,6 +167,33 @@ class DigestTests(unittest.TestCase):
 
     def test_says_how_often_it_comes(self):
         self.assertIn("every 2 days", _digest([_deal()], [_category()]).html)
+
+
+class AlertTests(unittest.TestCase):
+    def test_leads_with_the_match_and_leaves_out_everything_else(self):
+        phone = _category("Small iPhone for Dad", pinned=True, max_price=300)
+        match = _deal(1, category="Laptop for Dad", title="ThinkPad L14 G3, 16GB RAM", price=339.99)
+        message = et.alert([match], [LAPTOP, phone], {"photo-1": PHOTO}, NOW)
+        self.assertEqual(message.subject, "Laptop for Dad: ThinkPad L14 G3 for £339.99")
+        self.assertIn("Found one</h1>", message.html)
+        self.assertIn('alt="ThinkPad L14 G3, £339.99"', message.html)
+        for part in (message.html, message.text):
+            self.assertNotIn("Small iPhone for Dad", part)
+            self.assertNotIn("Not yet", part)
+
+    def test_matches_for_two_searches_go_in_one_email(self):
+        phone = _category("Small iPhone for Dad", pinned=True, max_price=300)
+        matches = [_deal(1, category="Laptop for Dad"), _deal(2, category="Small iPhone for Dad")]
+        message = et.alert(matches, [LAPTOP, phone], {}, NOW)
+        self.assertIn("Found 2</h1>", message.html)
+        self.assertTrue(message.subject.endswith("plus 1 more deal"))
+        self.assertIn("Small iPhone for Dad", message.html)
+
+    def test_item_from_a_mixed_post_links_to_the_post_and_says_so(self):
+        match = _deal(1, category="Laptop for Dad", one_of_several=True, retailer_resolved=False, photo=None)
+        message = et.alert([match], [LAPTOP], {}, NOW)
+        self.assertIn("One of several items in the post", message.html)
+        self.assertIn(">£101 at Argos, see the post</a>", message.html)
 
 
 class OtherEmailTests(unittest.TestCase):

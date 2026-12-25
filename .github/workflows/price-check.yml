@@ -2,12 +2,16 @@ name: Price Check
 
 on:
   schedule:
-    # Wakes up every morning, but only sends an email every 2 days: see
-    # email_due() in deal_finder.py, and EMAIL_EVERY_DAYS to change it.
+    # The morning run sends the full email if it's been 2 days: see
+    # digest_due() in deal_finder.py, and EMAIL_EVERY_DAYS to change it.
+    # Every other run only checks the pinned searches (Dad's), and only sends
+    # an email if one of them has a new match.
+    #
     # GitHub often starts scheduled runs hours late. Never check the time of
     # day here: an earlier version only worked at exactly 6am/6pm, so from
     # late August 2026 nearly every run skipped itself while showing green.
-    - cron: "17 6 * * *"
+    - cron: "17 6 * * *"   # morning. If you change this, change MORNING_RUN below too
+    - cron: "17 2,10,14,18,22 * * *"
   workflow_dispatch:   # lets you trigger a run manually from the Actions tab
     inputs:
       debug_temperature:
@@ -32,6 +36,11 @@ on:
 permissions:
   contents: write
 
+# Late starts can bunch runs together. Two at once would send the same alert
+# twice, so they take turns.
+concurrency:
+  group: price-check
+
 jobs:
   check-prices:
     runs-on: ubuntu-latest
@@ -41,6 +50,7 @@ jobs:
       SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
       SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
       ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+      MORNING_RUN: ${{ github.event.schedule == '17 6 * * *' && '1' || '' }}
       DEBUG_TEMPERATURE: ${{ inputs.debug_temperature && '1' || '' }}
       # Optional — only enables the ScraperAPI fallback in retailer_price.py
       # for gems Playwright alone can't get past. Unset is fine: the secret
@@ -50,6 +60,10 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
+        with:
+          # The newest commit on the branch, not the one from when the run was
+          # scheduled, which might be missing what the last run remembered.
+          ref: ${{ github.ref_name }}
 
       - name: Determine run mode
         id: mode

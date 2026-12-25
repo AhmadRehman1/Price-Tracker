@@ -13,8 +13,9 @@ doing all the work for now. Each flagged gem also gets its retailer's own
 live price checked against what hotukdeals claims, via a real headless
 browser — see "Retailer price verification".
 
-Emails you every 2 days, free on GitHub Actions — no server, no laptop that
-has to stay on. ("Free"
+Emails you every 2 days, plus an alert within hours when a pinned search finds
+something, free on GitHub Actions — no server, no laptop that has to stay on.
+("Free"
 with one optional exception — see
 "Retailer price verification" for the one piece of this project with any
 real, if likely small, recurring cost, and it's off unless you turn it on.)
@@ -65,7 +66,7 @@ the code itself), but `watch_categories.json` reveals things like your
 budget and what you're shopping for — not sensitive, but no reason to make
 it public either. GitHub Actions works exactly the same on a private repo,
 and the free tier gives 2,000 Actions minutes/month — this workflow runs
-once a day for a few minutes at most, so nowhere close to that limit.
+6 times a day for a minute or two, so it uses roughly 200 to 400 of them.
 
 To switch: repo page → **Settings** → scroll to the **Danger Zone** at
 the bottom → **Change visibility** → **Make private**.
@@ -139,8 +140,9 @@ From top to bottom, the digest has:
 
 1. **How many new deals there are**, set like a shelf price.
 2. **Pinned searches** (any category with `"pinned": true`, currently Dad's
-   two). These always appear. With no match they stay small and show the
-   cheapest deal up to 25% over budget, with a grey price label.
+   two). These always appear. With nothing new they stay small, and show an
+   earlier match if it's still live, or else the cheapest deal up to 25% over
+   budget with a grey price label.
 3. **The star deal**: one big photo with its price stuck on. A match for a
    pinned search always gets this spot. Otherwise it's the deal with the most
    votes that has a price.
@@ -212,9 +214,9 @@ in `deal_finder.py`. If temperatures *are* being found but
 numbers — everything clearing it, or nothing ever getting close —
 adjust that constant, or set `min_temperature` per category instead.
 
-### Three kinds of email, so silence never has to be interpreted
+### Kinds of email, so silence never has to be interpreted
 
-Every 2 days you get at least one of these:
+Every 2 days you get at least one of the first three:
 
 1. **The digest**, when there's at least one new deal. The subject names the
    best one, and a match for a pinned search always comes first.
@@ -224,6 +226,23 @@ Every 2 days you get at least one of these:
 3. **`Deal finder problem: ...`**, when something's wrong (see below). It names
    what failed and links to the run's log. It replaces the second email, and
    comes as well as the digest if some categories still worked.
+
+In between, you only hear from it for one reason:
+
+4. **An alert**, such as `Small iPhone for Dad: iPhone SE 5G for £79`, when a
+   pinned search has a new match. Those are checked every 4 hours. GitHub can
+   start a check hours late, so "straight away" means the same day, not the
+   same minute.
+
+### How pinned searches differ
+
+- **Price drops count.** Other categories remember every deal they've looked
+  at. A pinned search only remembers what it sent you, so a £420 laptop is
+  found if it drops to £399.
+- **Posts with several products are read properly.** hotukdeals files "Samsung
+  Galaxy Z Fold6 / iPhone SE 5G £79" as a £479 Samsung. If only a later part
+  of the title matches the search's `include_keywords`, that part and its own
+  price are used. This works for any category with `include_keywords`.
 
 ### Health checks — catching a break that doesn't crash
 
@@ -1027,10 +1046,11 @@ for its actual listing.
 - **Too many/few deals**: each category sends its best 6 per email
   (`max_gems` in `watch_categories.json` changes that).
 - **Too many/few emails**: change `EMAIL_EVERY_DAYS` in `email_templates.py`
-  (whole days, 1 or more).
-  The workflow wakes up every morning and only sends an email when one is
-  due, so on days in between you'll see a quick run that says "No email due
-  yet". Runs you start by hand always send one.
+  (whole days, 1 or more). The morning run sends the full email when it's due.
+  The other runs only check pinned searches and usually send nothing, so a
+  quick green run with no email is normal. Its notice says what it found.
+  Remove `"pinned": true` from a category to stop its alerts. Runs you start
+  by hand always send the full email.
 - **Every run fails in seconds with no log**: open the run and read the
   annotation. "Recent account payments have failed or your spending limit
   needs to be increased" is a GitHub billing block, fixed under GitHub →
