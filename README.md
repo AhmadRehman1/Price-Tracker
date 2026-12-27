@@ -144,9 +144,11 @@ From top to bottom, the digest has:
    earlier match if it's still live, or else the cheapest deal up to 25% over
    budget with a grey price label.
 3. **The star deal**: one big photo with its price stuck on. A match for a
-   pinned search always gets this spot. Otherwise it's the deal with the most
-   votes that has a price.
-4. **Also hot**: the next two, from different categories, if there are plenty.
+   pinned search always gets this spot. Otherwise it's the product with the
+   most votes. General sales, lists of different products and holidays never
+   get it (`is_one_product()` decides), but still appear further down.
+4. **Also hot**: the next two products, from different categories, if there
+   are plenty.
 5. **Everything else by category**, with a photo, price, shop, voucher code,
    delivery cost, end date, votes and how old the post is.
 
