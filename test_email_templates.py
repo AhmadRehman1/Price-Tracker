@@ -130,6 +130,25 @@ class DigestTests(unittest.TestCase):
         self.assertIn('alt="Air Fryer, £40"', message.html)
         self.assertIn(">£40 at Argos</a>", message.html)
 
+    def test_star_and_runners_up_are_never_a_sale(self):
+        # Saturday 26 December's star was the first of these.
+        sales = [_deal(90, title="Up To 50% Off 1,166 Lines + Extra 10% Off £25+ In App e.g. Otter Slippers £4", temperature=2504),
+                 _deal(91, title="Next Winter Sale 2026 - Up to 50% off Clothing and Home", temperature=1898, category="Toys")]
+        names = ["TVs", "Toys", "Gaming"]
+        products = [_deal(n, category=names[n % 3]) for n in range(1, 10)]
+        message = _digest(sales + products, [_category(n) for n in names])
+        self.assertEqual(message.subject, "Telly 9 for £109, plus 10 more deals")
+        top, below = message.html.split("Also hot")[0], message.html.split("Also hot")[1].split("<h2", 1)
+        self.assertNotIn("Off", top.split("Top deal")[1])
+        self.assertEqual(re.findall(r">Telly (\d+)<", below[0]), ["8", "7"])
+        self.assertIn("Up To 50% Off", below[1])  # still there, in its category
+        self.assertIn("Next Winter Sale", below[1])
+
+    def test_only_sales_means_no_star(self):
+        message = _digest([_deal(1, title="TV Clearance: up to 40% off")], [_category()])
+        self.assertNotIn("Top deal", message.html)
+        self.assertIn("TV Clearance", message.html)
+
     def test_star_button_says_where_it_really_goes(self):
         message = _digest([_deal(retailer_resolved=False, link_url="https://www.hotukdeals.com/deals/telly-1")], [_category()])
         self.assertIn(">£101 at Argos, see the post</a>", message.html)
@@ -209,6 +228,40 @@ class OtherEmailTests(unittest.TestCase):
         self.assertEqual(message.subject, "Deal finder problem: TVs, Shop links")
         for part in (message.html, message.text):
             self.assertIn("https://github.com/me/deals/actions/runs/42", part)
+
+
+class OneProductTests(unittest.TestCase):
+    """Real hotukdeals titles, including the awkward ones."""
+
+    def test_products(self):
+        for title in (
+            "Grand Theft Auto VI with A3 Poster - PS5 and Xbox Series X|S - Pre-Order",
+            "The Spectrum - full-size retro computer with 48 games - free c+c - selected locations",
+            "Next Men's Grey Loose Fit Textured Suit Trousers / Matching Jacket £13 (Full Suit £20) - Various Sizes",
+            "MSI Katana 15 HX 15.6\" Gaming Laptop, RTX5060, 16GB, 1TB SSD - REFURB-A - With Code - sold by Currys Clearance",
+            "Apple iPhone SE 2nd Gen 64GB Black - Refurb Excellent - w/code sold by teck.sale",
+            "Baseus EP10 NC In-Ear Headphones Bluetooth Noise Cancelling 50% Off At Checkout",
+            "XIAOMI Redmi Buds 6 Play, Wireless In-ear Earbuds, White / Blue / Pink (£9.99) / Black (£9.99 OOS)",
+            "Hozelock - Select Hose 12.5mm x 50m Set, Up To 70% Recycled PVC",
+        ):
+            with self.subTest(title=title):
+                self.assertTrue(et.is_one_product(title))
+
+    def test_sales_lists_and_trips(self):
+        for title in (
+            "Up To 50% Off 1,166 Lines + Extra 10% Off £25+ In App e.g. Otter Slippers £4 - Free Click & Collect",
+            "Clearance - Men's fashion and Further Reductions - Free Next Day C&C",
+            "Half Price Patagonia & Smartwool - e.g Smartwool Merino Socks / Patagonia Better Sweater Jacket £65",
+            "Sonos Black Friday - Sonos Ace Headphones / Arc Ultra £799 / 2X Era 100 SL Speakers £279 & More",
+            "Black Friday - iPhone 13 £179 / iPhone 14 £199 / iPhone 15 £299 / iPhone 16 £429 / Samsung A23 £85",
+            "Various Toys for £12 | E.g. Remote Control Toy Dump Truck / Manual Ride On Toy Excavator",
+            "2 For £20 on Selected Toys (incl. LEGO, Hot Wheels & more) - Free C&C",
+            "Cheap Cruise Megathread - P&O, MSC, Cunard, Costa & More",
+            "2-Nt 2-Adults | Superior King Room | 4* DoubleTree Hilton Harrogate | Chateaubriand Steak Dinner",
+            "Jan TWO nights stay Travelodge Bath City Centre (Bath Spa) - Sunday and Monday dates for 2 people",
+        ):
+            with self.subTest(title=title):
+                self.assertFalse(et.is_one_product(title))
 
 
 class WordingTests(unittest.TestCase):

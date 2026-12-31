@@ -9,7 +9,7 @@ the header and for prices that meet the search. A price that doesn't (the
 "closest" deal in a pinned search) gets a grey label instead.
 
 Each digest has one star: the best match for a pinned search, or else the
-hottest deal. It gets a big photo with its price stuck on. Everything after it
+hottest single product. It gets a big photo with its price stuck on. Everything after it
 gets smaller, so the eye always has somewhere to start.
 
 Mail apps aren't browsers, so this file sticks to a few rules:
@@ -557,11 +557,35 @@ def _fit(build):
     return page
 
 
+# Written against 650 real titles. Loose on purpose: wrongly passing over a
+# product costs nothing, because the next one gets the spot.
+_SALE = re.compile(
+    r"\b(?:sale|clearance|reductions|megathread|site-?wide)\b"
+    r"|\bup ?to \d+% ?off|\bfrom (?:only )?£|\be\.?g\b"  # "e.g." means there are others
+    r"|[&+]\s*(?:lots |much )?more\b|\band more\b"
+    r"|\bselected (?:items|lines|styles|products|ranges?|toys|games)\b|\bon selected\b"
+    r"|\d\+? (?:items|lines|styles|choices|products)\b|^various\b|\b\d for \d\b", re.IGNORECASE)
+_TRIP = re.compile(
+    r"\b\d+[ -]?(?:nights?|nts?)\b|\bnights? stay\b"
+    r"|\b(?:hotel|cruises?|flights?|all[ -]inc(?:lusive)?|spa (?:break|day|escape))\b", re.IGNORECASE)
+_SELLER = re.compile(r"\bsold\b.{0,20}?\bby\b.*", re.IGNORECASE)
+
+
+def is_one_product(title):
+    """Whether a post is about one product, rather than a whole sale, a list of
+    different products or a trip."""
+    title = _SELLER.sub("", title)  # or "sold by Currys Clearance" looks like a sale
+    return not (_SALE.search(title) or _TRIP.search(title) or title.count("£") >= 3)
+
+
 def _choose(matches, others):
     """The star of the email and the two runners-up: (deal or None, [deals]).
-    A match for a pinned search beats any other deal, however hot."""
+    A match for a pinned search beats any other deal, however hot. The rest are
+    always one product each, never a sale, which has no one price or photo worth
+    showing big. Sales still appear in their category's list."""
     star = next((d for d in matches if d["price"]), None)
-    hottest = sorted((d for d in others if d["price"]), key=lambda d: -(d["temperature"] or 0))
+    hottest = sorted((d for d in others if d["price"] and is_one_product(d["title"])),
+                     key=lambda d: -(d["temperature"] or 0))
     if not star and hottest:
         star = hottest[0]
     left = [d for d in others if d is not star]
